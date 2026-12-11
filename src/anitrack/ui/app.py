@@ -302,16 +302,20 @@ class AniTrackApp(ctk.CTk):
             on_delete=self._open_delete_dialog,
         )
 
-    def _handle_increment_episode(self, anime_id: int, delta: int) -> None:
+    def _handle_increment_episode(self, anime_id: int, delta: int) -> Anime | None:
         try:
-            self._service.change_episode_progress(anime_id, delta)
+            updated = self._service.change_episode_progress(anime_id, delta)
             self._refresh_all_views()
+            return updated
         except Exception as exc:  # pragma: no cover - defensive UI guard
             messagebox.showerror("Update Error", f"Could not update progress: {exc}", parent=self)
+            return None
 
-    def _handle_toggle_favorite(self, anime_id: int) -> None:
+    def _handle_toggle_favorite(self, anime_id: int) -> Anime | None:
         try:
-            self._service.toggle_favorite(anime_id)
+            updated = self._service.toggle_favorite(anime_id)
             self._refresh_all_views()
+            return updated
         except Exception as exc:  # pragma: no cover - defensive UI guard
             messagebox.showerror("Update Error", f"Could not update favorite: {exc}", parent=self)
+            return None

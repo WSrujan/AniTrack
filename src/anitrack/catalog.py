@@ -27,8 +27,8 @@ from anitrack.models import MediaType
 
 ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 KITSU_API_BASE = "https://kitsu.io/api/edge"
-SHIKIMORI_API_BASE = "https://shikimori.one/api"
-SHIKIMORI_WEB_BASE = "https://shikimori.one"
+SHIKIMORI_GRAPHQL_URL = "https://shikimori.io/api/graphql"
+SHIKIMORI_WEB_BASE = "https://shikimori.io"
 JIKAN_API_BASE = "https://api.jikan.moe/v4"
 
 USER_AGENT = "AniTrack/1.0 (+https://github.com/WSrujan/AniTrack)"
@@ -110,7 +110,8 @@ query DiscoverMedia(
   $status: MediaStatus,
   $sort: [MediaSort],
   $search: String,
-  $genres: [String]
+  $genres: [String],
+  $idMalIn: [Int]
 ) {
   Page(page: $page, perPage: $perPage) {
     pageInfo {
@@ -123,9 +124,11 @@ query DiscoverMedia(
       status: $status,
       sort: $sort,
       search: $search,
-      genre_in: $genres
+      genre_in: $genres,
+      idMal_in: $idMalIn
     ) {
       id
+      idMal
       type
       format
       title {
@@ -172,6 +175,7 @@ query MediaRecommendations($search: String, $mediaType: MediaType) {
       nodes {
         mediaRecommendation {
           id
+          idMal
           type
           format
           title {
@@ -208,6 +212,41 @@ query MediaRecommendations($search: String, $mediaType: MediaType) {
         }
       }
     }
+  }
+}
+"""
+
+_SHIKIMORI_ANIME_QUERY = """
+query ShikimoriAnimes($page: Int, $limit: Int, $status: AnimeStatusString, $order: OrderEnum, $search: String) {
+  animes(page: $page, limit: $limit, status: $status, order: $order, search: $search, censored: true) {
+    id
+    name
+    english
+    episodes
+    airedOn { year }
+    score
+    status
+    kind
+    genres { name }
+    studios { name }
+    poster { mainUrl }
+  }
+}
+"""
+
+_SHIKIMORI_MANGA_QUERY = """
+query ShikimoriMangas($page: Int, $limit: Int, $status: MangaStatusString, $order: OrderEnum, $search: String) {
+  mangas(page: $page, limit: $limit, status: $status, order: $order, search: $search, censored: true) {
+    id
+    name
+    english
+    chapters
+    airedOn { year }
+    score
+    status
+    kind
+    genres { name }
+    poster { mainUrl }
   }
 }
 """
@@ -295,10 +334,14 @@ class CatalogItem:
     studios_or_authors: str = ""
     popularity: Optional[int] = None
     recommendation_reason: str = ""
+    mal_id: Optional[int] = None
+    aliases: tuple[str, ...] = ()
 
     @property
     def unique_key(self) -> tuple[MediaType, str]:
-        """Return a stable deduplication/UI key `(media_type, normalized_title)`."""
+        """Return a stable deduplication/UI key `(media_type, mal_id_or_normalized_title)`."""
+        if self.mal_id is not None:
+            return (self.media_type, f"mal:{self.mal_id}")
         return (self.media_type, normalize_title_key(self.title) or str(self.external_id))
 
     @property
@@ -327,15 +370,29 @@ def normalize_title_key(title: str) -> str:
 def clean_synopsis(raw_text: Optional[str], max_length: int = 220) -> str:
     """Strip HTML tags/entities and truncate long synopses cleanly."""
     if not raw_text:
-        return "No synopsis available."
+        return ""
     stripped = _HTML_TAG_RE.sub(" ", raw_text)
     unescaped = html.unescape(stripped)
     normalized = " ".join(unescaped.split())
     if not normalized:
-        return "No synopsis available."
+        return ""
     if len(normalized) <= max_length:
         return normalized
     return normalized[: max_length - 3].rstrip() + "..."
+
+
+def _unique_aliases(*candidates: Optional[str]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for raw in candidates:
+        if not raw:
+            continue
+        cleaned = str(raw).strip()
+        norm = normalize_title_key(cleaned)
+        if cleaned and norm and norm not in seen:
+            seen.add(norm)
+            ordered.append(cleaned)
+    return tuple(ordered)
 
 
 def _extract_year(date_str: Optional[str]) -> Optional[int]:
@@ -363,7 +420,13 @@ def parse_anilist_media(item: dict[str, Any], *, media_type: MediaType = MediaTy
     resolved_type = MediaType.MANGA if raw_type == "MANGA" else (MediaType.ANIME if raw_type == "ANIME" else media_type)
 
     title_obj = item.get("title") or {}
-    title = (title_obj.get("english") or title_obj.get("romaji") or "Untitled").strip()
+    eng_title = str(title_obj.get("english") or "").strip()
+    rom_title = str(title_obj.get("romaji") or "").strip()
+    title = eng_title or rom_title or "Untitled"
+    aliases = _unique_aliases(title, eng_title, rom_title)
+
+    raw_mal = item.get("idMal")
+    mal_id = int(raw_mal) if isinstance(raw_mal, int) and raw_mal > 0 else None
 
     year = item.get("seasonYear")
     if year is None:
@@ -425,6 +488,8 @@ def parse_anilist_media(item: dict[str, Any], *, media_type: MediaType = MediaTy
         season=season_label,
         studios_or_authors=", ".join(creators[:3]),
         popularity=int(raw_pop) if isinstance(raw_pop, int) else None,
+        mal_id=mal_id,
+        aliases=aliases,
     )
 
 
@@ -437,13 +502,11 @@ def parse_kitsu_media(
     """Convert one Kitsu JSON:API resource object into a CatalogItem."""
     attrs = item.get("attributes") or {}
     titles = attrs.get("titles") or {}
-    title = str(
-        titles.get("en")
-        or titles.get("en_us")
-        or attrs.get("canonicalTitle")
-        or titles.get("en_jp")
-        or "Untitled"
-    ).strip()
+    en_title = titles.get("en") or titles.get("en_us")
+    canon_title = attrs.get("canonicalTitle")
+    romaji_title = titles.get("en_jp")
+    title = str(en_title or canon_title or romaji_title or "Untitled").strip()
+    aliases = _unique_aliases(title, en_title, canon_title, romaji_title)
 
     raw_status = str(attrs.get("status") or "").lower()
     if raw_status == "current":
@@ -489,12 +552,16 @@ def parse_kitsu_media(
         full_synopsis=clean_synopsis(attrs.get("synopsis"), max_length=2500),
         format_type=_format_label(attrs.get("subtype")),
         popularity=int(attrs["userCount"]) if isinstance(attrs.get("userCount"), int) else None,
+        aliases=aliases,
     )
 
 
 def parse_shikimori_media(item: dict[str, Any], *, media_type: MediaType = MediaType.ANIME) -> CatalogItem:
-    """Convert one Shikimori REST entry into a CatalogItem."""
-    title = str(item.get("name") or "Untitled").strip()
+    """Convert one Shikimori REST or GraphQL entry into a CatalogItem."""
+    eng_title = str(item.get("english") or "").strip()
+    rom_title = str(item.get("name") or "").strip()
+    title = eng_title or rom_title or "Untitled"
+    aliases = _unique_aliases(title, eng_title, rom_title)
 
     raw_status = str(item.get("status") or "").lower()
     if raw_status == "ongoing":
@@ -515,35 +582,62 @@ def parse_shikimori_media(item: dict[str, Any], *, media_type: MediaType = Media
         except (TypeError, ValueError):
             community_score = None
 
-    img_obj = item.get("image") or {}
-    rel_img = str(img_obj.get("original") or img_obj.get("preview") or "").strip()
+    # Support both GraphQL `poster.mainUrl` and legacy REST `image.original`.
     cover_url = ""
-    if rel_img.startswith("/"):
-        candidate = f"{SHIKIMORI_WEB_BASE}{rel_img}"
-        if is_safe_https_url(candidate):
-            cover_url = candidate
-    elif is_safe_https_url(rel_img):
-        cover_url = rel_img
+    poster_obj = item.get("poster") or {}
+    main_url = str(poster_obj.get("mainUrl") or "").strip()
+    if is_safe_https_url(main_url):
+        cover_url = main_url
+    else:
+        img_obj = item.get("image") or {}
+        rel_img = str(img_obj.get("original") or img_obj.get("preview") or "").strip()
+        if rel_img.startswith("/"):
+            candidate = f"{SHIKIMORI_WEB_BASE}{rel_img}"
+            if is_safe_https_url(candidate):
+                cover_url = candidate
+        elif is_safe_https_url(rel_img):
+            cover_url = rel_img
+
+    aired_on = item.get("airedOn") or {}
+    year = aired_on.get("year") if isinstance(aired_on, dict) else _extract_year(item.get("aired_on"))
+
+    genres = [
+        str(g.get("name", "")).strip()
+        for g in (item.get("genres") or [])
+        if isinstance(g, dict) and g.get("name")
+    ]
+    studios = [
+        str(s.get("name", "")).strip()
+        for s in (item.get("studios") or [])
+        if isinstance(s, dict) and s.get("name")
+    ]
+    mal_id = int(item["id"])
 
     return CatalogItem(
-        external_id=int(item["id"]),
+        external_id=mal_id,
         title=title,
-        genres=[],
-        release_year=_extract_year(item.get("aired_on")),
+        genres=genres,
+        release_year=int(year) if isinstance(year, int) else None,
         total_episodes=total_episodes,
         release_status=release_status,
         community_score=community_score,
         cover_url=cover_url,
-        synopsis="No synopsis available.",
+        synopsis="",
         media_type=media_type,
         sources=("Shikimori",),
         format_type=_format_label(item.get("kind")),
+        studios_or_authors=", ".join(studios[:3]),
+        mal_id=mal_id,
+        aliases=aliases,
     )
 
 
 def parse_jikan_media(item: dict[str, Any], *, media_type: MediaType = MediaType.ANIME) -> CatalogItem:
     """Convert one Jikan (MyAnimeList) v4 media object into a CatalogItem."""
-    title = str(item.get("title_english") or item.get("title") or "Untitled").strip()
+    eng_title = str(item.get("title_english") or "").strip()
+    rom_title = str(item.get("title") or "").strip()
+    title = eng_title or rom_title or "Untitled"
+    aliases = _unique_aliases(title, eng_title, rom_title)
 
     raw_status = str(item.get("status") or "").lower()
     if "airing" in raw_status or "publishing" in raw_status:
@@ -575,9 +669,10 @@ def parse_jikan_media(item: dict[str, Any], *, media_type: MediaType = MediaType
 
     creators_raw = item.get("studios") if media_type == MediaType.ANIME else item.get("authors")
     creators = [str(c.get("name", "")).strip() for c in (creators_raw or []) if c and c.get("name")]
+    mal_id = int(item["mal_id"])
 
     return CatalogItem(
-        external_id=int(item["mal_id"]),
+        external_id=mal_id,
         title=title,
         genres=genres,
         release_year=int(year) if isinstance(year, int) else None,
@@ -592,44 +687,59 @@ def parse_jikan_media(item: dict[str, Any], *, media_type: MediaType = MediaType
         format_type=_format_label(item.get("type")),
         studios_or_authors=", ".join(creators[:3]),
         popularity=int(item["members"]) if isinstance(item.get("members"), int) else None,
+        mal_id=mal_id,
+        aliases=aliases,
     )
 
 
 def deduplicate_catalog_items(items: list[CatalogItem]) -> list[CatalogItem]:
-    """Deduplicate catalog entries across multiple sources and merge richest metadata."""
-    merged: dict[tuple[MediaType, str], CatalogItem] = {}
+    """Deduplicate catalog entries across sources by MAL ID and all title aliases."""
+    merged: list[CatalogItem] = []
+    mal_index: dict[tuple[MediaType, int], int] = {}
+    alias_index: dict[tuple[MediaType, str], int] = {}
 
     for item in items:
-        key = item.unique_key
-        existing = merged.get(key)
-        if existing is None:
-            merged[key] = item
+        match_idx: Optional[int] = None
+        if item.mal_id is not None:
+            match_idx = mal_index.get((item.media_type, item.mal_id))
+
+        candidate_aliases = item.aliases or _unique_aliases(item.title)
+        if match_idx is None:
+            for alias in candidate_aliases:
+                norm = normalize_title_key(alias)
+                if norm and (item.media_type, norm) in alias_index:
+                    match_idx = alias_index[(item.media_type, norm)]
+                    break
+
+        if match_idx is None:
+            idx = len(merged)
+            merged.append(item)
+            if item.mal_id is not None:
+                mal_index[(item.media_type, item.mal_id)] = idx
+            for alias in candidate_aliases:
+                norm = normalize_title_key(alias)
+                if norm:
+                    alias_index[(item.media_type, norm)] = idx
             continue
 
-        # Merge missing metadata from secondary source without losing primary fields.
+        existing = merged[match_idx]
         combined_sources = tuple(dict.fromkeys([*existing.sources, *item.sources]))
+        combined_aliases = _unique_aliases(existing.title, *existing.aliases, item.title, *candidate_aliases)
+        merged_mal_id = existing.mal_id if existing.mal_id is not None else item.mal_id
         merged_genres = existing.genres if existing.genres else item.genres
         merged_year = existing.release_year if existing.release_year is not None else item.release_year
         merged_total = existing.total_episodes if existing.total_episodes is not None else item.total_episodes
         merged_score = existing.community_score if existing.community_score is not None else item.community_score
         merged_cover = existing.cover_url if existing.cover_url else item.cover_url
-        merged_synopsis = (
-            existing.synopsis
-            if existing.synopsis and existing.synopsis != "No synopsis available."
-            else item.synopsis
-        )
-        merged_full_synopsis = (
-            existing.full_synopsis
-            if existing.full_synopsis and existing.full_synopsis != "No synopsis available."
-            else item.full_synopsis
-        )
+        merged_synopsis = existing.synopsis or item.synopsis
+        merged_full_synopsis = existing.full_synopsis or item.full_synopsis
         merged_format = existing.format_type or item.format_type
         merged_season = existing.season or item.season
         merged_creators = existing.studios_or_authors or item.studios_or_authors
         merged_pop = existing.popularity if existing.popularity is not None else item.popularity
         merged_reason = existing.recommendation_reason or item.recommendation_reason
 
-        merged[key] = replace(
+        merged[match_idx] = replace(
             existing,
             genres=merged_genres,
             release_year=merged_year,
@@ -643,10 +753,19 @@ def deduplicate_catalog_items(items: list[CatalogItem]) -> list[CatalogItem]:
             studios_or_authors=merged_creators,
             popularity=merged_pop,
             recommendation_reason=merged_reason,
+            mal_id=merged_mal_id,
+            aliases=combined_aliases,
             sources=combined_sources,
         )
 
-    return list(merged.values())
+        if merged_mal_id is not None:
+            mal_index[(item.media_type, merged_mal_id)] = match_idx
+        for alias in combined_aliases:
+            norm = normalize_title_key(alias)
+            if norm:
+                alias_index[(item.media_type, norm)] = match_idx
+
+    return merged
 
 
 class AnimeCatalogClient:
@@ -772,23 +891,79 @@ class AnimeCatalogClient:
         page: int,
         per_page: int,
     ) -> tuple[list[CatalogItem], bool]:
-        resource = "mangas" if media_type == MediaType.MANGA else "animes"
-        params: dict[str, str | int] = {
-            "status": "ongoing" if category == CatalogCategory.AIRING else "released",
-            "order": _SHIKIMORI_SORT_MAPPING.get(sort_by, "popularity"),
+        is_manga = media_type == MediaType.MANGA
+        variables: dict[str, Any] = {
             "page": page,
             "limit": per_page,
-            "censored": "true",
+            "status": "ongoing" if category == CatalogCategory.AIRING else "released",
+            "order": _SHIKIMORI_SORT_MAPPING.get(sort_by, "popularity"),
         }
         if search_query:
-            params["search"] = search_query
+            variables["search"] = search_query
 
-        url = f"{SHIKIMORI_API_BASE}/{resource}?{urllib.parse.urlencode(params)}"
-        data_list = self._get_json(url)
-        if not isinstance(data_list, list):
-            return [], False
+        query = _SHIKIMORI_MANGA_QUERY if is_manga else _SHIKIMORI_ANIME_QUERY
+        payload = json.dumps({"query": query, "variables": variables}).encode("utf-8")
+        req = urllib.request.Request(
+            SHIKIMORI_GRAPHQL_URL,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": USER_AGENT,
+            },
+            method="POST",
+        )
+        with _SAFE_OPENER.open(req, timeout=self.timeout) as response:
+            raw_bytes = _read_bounded(response, MAX_JSON_BYTES)
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+
+        data_key = "mangas" if is_manga else "animes"
+        data_list = (parsed.get("data") or {}).get(data_key) or []
         items = [parse_shikimori_media(entry, media_type=media_type) for entry in data_list]
         return items, len(items) >= per_page
+
+    def _enrich_missing_metadata(self, items: list[CatalogItem]) -> list[CatalogItem]:
+        """Batch-enrich items lacking English synopses via AniList `idMal_in` lookup."""
+        if self.endpoint != ANILIST_GRAPHQL_URL:
+            return items
+
+        enriched_items = list(items)
+        for mtype in (MediaType.ANIME, MediaType.MANGA):
+            missing_mal_ids = [
+                item.mal_id
+                for item in enriched_items
+                if item.media_type == mtype and item.mal_id is not None and not item.synopsis
+            ]
+            if not missing_mal_ids:
+                continue
+            try:
+                variables = {
+                    "page": 1,
+                    "perPage": min(len(missing_mal_ids), 25),
+                    "mediaType": "MANGA" if mtype == MediaType.MANGA else "ANIME",
+                    "idMalIn": missing_mal_ids[:25],
+                }
+                payload = json.dumps({"query": _ANILIST_QUERY, "variables": variables}).encode("utf-8")
+                req = urllib.request.Request(
+                    self.endpoint,
+                    data=payload,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        "User-Agent": USER_AGENT,
+                    },
+                    method="POST",
+                )
+                with _SAFE_OPENER.open(req, timeout=min(self.timeout, 6.0)) as resp:
+                    parsed = json.loads(_read_bounded(resp, MAX_JSON_BYTES).decode("utf-8"))
+                media_list = ((parsed.get("data") or {}).get("Page") or {}).get("media") or []
+                if media_list:
+                    ani_items = [parse_anilist_media(entry, media_type=mtype) for entry in media_list]
+                    enriched_items = deduplicate_catalog_items([*enriched_items, *ani_items])
+            except Exception:
+                continue
+
+        return enriched_items
 
     def _fetch_jikan(
         self,
@@ -902,6 +1077,7 @@ class AnimeCatalogClient:
 
         self.last_active_sources = active_sources
         deduped = deduplicate_catalog_items(ordered_items)
+        deduped = self._enrich_missing_metadata(deduped)
         return deduped, any_next
 
     def _fetch_anilist_recommendations_for_seed(
@@ -1096,6 +1272,7 @@ class AnimeCatalogClient:
             )
 
         deduped = deduplicate_catalog_items(collected)
+        deduped = self._enrich_missing_metadata(deduped)
         filtered = [
             item
             for item in deduped

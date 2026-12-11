@@ -15,6 +15,7 @@ from anitrack.catalog import (
     CatalogError,
     CatalogItem,
     CatalogSort,
+    normalize_title_key,
 )
 from anitrack.models import AnimeStatus, MediaType
 from anitrack.service import AnimeService
@@ -168,10 +169,24 @@ class CatalogCard(ctk.CTkFrame):
             anchor="w",
         ).grid(row=2, column=1, sticky="ew", padx=(0, 12), pady=(0, 4))
 
-        # Synopsis
+        # Synopsis (with informative metadata fallback if provider omits synopsis)
+        card_synopsis = item.synopsis
+        if not card_synopsis:
+            fallback_parts = [
+                p
+                for p in (
+                    item.format_type or item.media_type.value,
+                    str(item.release_year) if item.release_year else "",
+                    item.episodes_label,
+                    item.studios_or_authors,
+                )
+                if p
+            ]
+            card_synopsis = "  •  ".join(fallback_parts) if fallback_parts else "Click Details for more info."
+
         self._synopsis_label = ctk.CTkLabel(
             self,
-            text=item.synopsis,
+            text=card_synopsis,
             font=ctk.CTkFont(size=12),
             text_color=PALETTE["text_secondary"],
             anchor="w",
@@ -606,18 +621,29 @@ class DiscoverView(ctk.CTkFrame):
             self._render_content()
 
     def _library_status_index(self) -> dict[tuple[MediaType, str], tuple[int, AnimeStatus]]:
-        """Map `(media_type, lowercase_title)` in the user's library to `(id, status)`."""
+        """Map `(media_type, normalized_title)` in the user's library to `(id, status)`."""
         entries = self._service.list_anime()
         return {
-            (entry.media_type, entry.title.strip().lower()): (int(entry.id), entry.status)
+            (entry.media_type, normalize_title_key(entry.title)): (int(entry.id), entry.status)
             for entry in entries
-            if entry.id is not None
+            if entry.id is not None and normalize_title_key(entry.title)
         }
+
+    @staticmethod
+    def _find_in_library(
+        status_index: dict[tuple[MediaType, str], tuple[int, AnimeStatus]],
+        item: CatalogItem,
+    ) -> Optional[tuple[int, AnimeStatus]]:
+        for candidate in (item.title, *item.aliases):
+            norm = normalize_title_key(candidate)
+            if norm and (item.media_type, norm) in status_index:
+                return status_index[(item.media_type, norm)]
+        return None
 
     def _handle_quick_add(self, item: CatalogItem, target_status: AnimeStatus) -> None:
         """Add the selected catalog anime/manga (or update its status) and cache its cover."""
         existing_map = self._library_status_index()
-        existing = existing_map.get((item.media_type, item.title.strip().lower()))
+        existing = self._find_in_library(existing_map, item)
 
         if existing is not None:
             anime_id, _current_status = existing
@@ -642,6 +668,7 @@ class DiscoverView(ctk.CTkFrame):
                 )
         else:
             watched = item.total_episodes if (target_status == AnimeStatus.COMPLETED and item.total_episodes) else 0
+            notes_text = (item.full_synopsis or item.synopsis).strip()
             created = self._service.add_anime(
                 title=item.title,
                 media_type=item.media_type,
@@ -651,7 +678,7 @@ class DiscoverView(ctk.CTkFrame):
                 watched_episodes=watched,
                 status=target_status,
                 cover_image="",
-                notes=item.synopsis if item.synopsis != "No synopsis available." else "",
+                notes=notes_text,
             )
             # Download cover image in the background so the UI feels instantaneous.
             if created.id is not None and item.cover_url:
@@ -671,7 +698,7 @@ class DiscoverView(ctk.CTkFrame):
         for item in self._items:
             card = self._catalog_cards.get(item.unique_key)
             if card is not None and card.winfo_exists():
-                existing = status_index.get((item.media_type, item.title.strip().lower()))
+                existing = self._find_in_library(status_index, item)
                 card.update_existing_status(existing[1] if existing is not None else None)
 
     def _download_and_attach_cover(self, anime_id: int, item: CatalogItem) -> None:
@@ -747,7 +774,7 @@ class DiscoverView(ctk.CTkFrame):
         for idx, item in enumerate(self._items):
             row = idx // cols
             col = idx % cols
-            existing = status_index.get((item.media_type, item.title.strip().lower()))
+            existing = self._find_in_library(status_index, item)
             existing_status = existing[1] if existing is not None else None
 
             card = CatalogCard(
@@ -764,7 +791,7 @@ class DiscoverView(ctk.CTkFrame):
         refresh_scroll_region(self._scroll_area, reset_top=reset_scroll)
 
     def _open_catalog_details(self, item: CatalogItem, cover: Optional[ctk.CTkImage]) -> None:
-        existing = self._library_status_index().get((item.media_type, item.title.strip().lower()))
+        existing = self._find_in_library(self._library_status_index(), item)
         CatalogDetailDialog(
             self.winfo_toplevel(),
             item=item,

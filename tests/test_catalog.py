@@ -217,9 +217,10 @@ class TestCatalogClient(unittest.TestCase):
             release_status="Currently Airing",
             community_score=8.7,
             cover_url="https://s4.anilist.co/onepiece.jpg",
-            synopsis="No synopsis available.",
+            synopsis="",
             media_type=MediaType.ANIME,
             sources=("AniList",),
+            mal_id=21,
         )
         kitsu_item = parse_kitsu_media(
             {
@@ -241,13 +242,17 @@ class TestCatalogClient(unittest.TestCase):
         )
         shikimori_item = parse_shikimori_media(
             {
-                "id": 21,
+                "id": "21",
                 "name": "One Piece!",
+                "english": "One Piece",
                 "status": "ongoing",
                 "episodes": 0,
-                "score": "8.72",
-                "aired_on": "1999-10-20",
-                "image": {"original": "/system/animes/original/21.jpg"},
+                "score": 8.72,
+                "airedOn": {"year": 1999},
+                "kind": "tv",
+                "genres": [{"name": "Action"}],
+                "studios": [{"name": "Toei Animation"}],
+                "poster": {"mainUrl": "https://shikimori.io/uploads/poster/animes/21/main.webp"},
             },
             media_type=MediaType.ANIME,
         )
@@ -270,9 +275,31 @@ class TestCatalogClient(unittest.TestCase):
         self.assertEqual(len(deduped), 1)
         merged = deduped[0]
         self.assertEqual(merged.sources, ("AniList", "Kitsu", "Shikimori", "MAL"))
-        # Synopsis was filled from Kitsu because AniList had "No synopsis available."
+        # Synopsis was filled from Kitsu because AniList had empty synopsis
         self.assertEqual(merged.synopsis, "Gol D. Roger treasure hunt.")
         self.assertEqual(merged.cover_url, "https://s4.anilist.co/onepiece.jpg")
+
+        # Verify Romaji vs English alias deduplication without MAL ID
+        en_only = parse_anilist_media(
+            {
+                "id": 195516,
+                "title": {"english": "The Apothecary Diaries Season 3", "romaji": "Kusuriya no Hitorigoto 3rd Season"},
+                "description": "Maomao returns.",
+                "status": "RELEASING",
+            }
+        )
+        romaji_only = parse_shikimori_media(
+            {
+                "id": "59999",
+                "name": "Kusuriya no Hitorigoto 3rd Season",
+                "english": "",
+                "status": "ongoing",
+            }
+        )
+        alias_merged = deduplicate_catalog_items([en_only, romaji_only])
+        self.assertEqual(len(alias_merged), 1)
+        self.assertEqual(alias_merged[0].sources, ("AniList", "Shikimori"))
+        self.assertEqual(alias_merged[0].synopsis, "Maomao returns.")
 
     def test_multi_source_fetch_tolerates_partial_source_failure(self) -> None:
         client = AnimeCatalogClient()

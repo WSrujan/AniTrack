@@ -160,8 +160,22 @@ class SmoothScrollableFrame(ctk.CTkScrollableFrame):
     def _set_scroll_increments(self) -> None:
         self._parent_canvas.configure(xscrollincrement=18, yscrollincrement=18)
 
+    def destroy(self) -> None:
+        if self._wheel_flush_id is not None:
+            try:
+                self.after_cancel(self._wheel_flush_id)
+            except Exception:
+                pass
+            self._wheel_flush_id = None
+        super().destroy()
+
     def _mouse_wheel_all(self, event: Any) -> None:
-        if not self.winfo_ismapped() or not self._check_if_valid_scroll(event.widget):
+        try:
+            if not self.winfo_exists() or not self.winfo_ismapped():
+                return
+            if not self._check_if_valid_scroll(event.widget):
+                return
+        except Exception:
             return
         delta = getattr(event, "delta", 0)
         if delta == 0:
@@ -180,7 +194,10 @@ class SmoothScrollableFrame(ctk.CTkScrollableFrame):
 
     def _flush_wheel_scroll(self) -> None:
         self._wheel_flush_id = None
-        if not self.winfo_exists():
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
             return
 
         dy = self._pending_wheel_y

@@ -8,7 +8,7 @@ from typing import Callable, Optional
 
 import customtkinter as ctk
 
-from anitrack.catalog import AnimeCatalogClient, CatalogError, CatalogItem
+from anitrack.catalog import AnimeCatalogClient, CatalogError, CatalogItem, normalize_title_key
 from anitrack.models import AnimeStatus, MediaType
 from anitrack.service import AnimeService
 from anitrack.ui.components.dialogs import CatalogDetailDialog
@@ -223,14 +223,25 @@ class RecommendationsView(ctk.CTkFrame):
     def _library_status_index(self) -> dict[tuple[MediaType, str], tuple[int, AnimeStatus]]:
         entries = self._service.list_anime()
         return {
-            (entry.media_type, entry.title.strip().lower()): (int(entry.id), entry.status)
+            (entry.media_type, normalize_title_key(entry.title)): (int(entry.id), entry.status)
             for entry in entries
-            if entry.id is not None
+            if entry.id is not None and normalize_title_key(entry.title)
         }
+
+    @staticmethod
+    def _find_in_library(
+        status_index: dict[tuple[MediaType, str], tuple[int, AnimeStatus]],
+        item: CatalogItem,
+    ) -> Optional[tuple[int, AnimeStatus]]:
+        for candidate in (item.title, *item.aliases):
+            norm = normalize_title_key(candidate)
+            if norm and (item.media_type, norm) in status_index:
+                return status_index[(item.media_type, norm)]
+        return None
 
     def _handle_quick_add(self, item: CatalogItem, target_status: AnimeStatus) -> None:
         existing_map = self._library_status_index()
-        existing = existing_map.get((item.media_type, item.title.strip().lower()))
+        existing = self._find_in_library(existing_map, item)
 
         if existing is not None:
             anime_id, _ = existing
@@ -255,7 +266,7 @@ class RecommendationsView(ctk.CTkFrame):
                 )
         else:
             watched = item.total_episodes if (target_status == AnimeStatus.COMPLETED and item.total_episodes) else 0
-            notes_source = item.full_synopsis or item.synopsis
+            notes_source = (item.full_synopsis or item.synopsis).strip()
             created = self._service.add_anime(
                 title=item.title,
                 media_type=item.media_type,
@@ -265,7 +276,7 @@ class RecommendationsView(ctk.CTkFrame):
                 watched_episodes=watched,
                 status=target_status,
                 cover_image="",
-                notes=notes_source if notes_source != "No synopsis available." else "",
+                notes=notes_source,
             )
             if created.id is not None and item.cover_url:
                 created_id = created.id
@@ -299,11 +310,11 @@ class RecommendationsView(ctk.CTkFrame):
         for item in self._items:
             card = self._catalog_cards.get(item.unique_key)
             if card is not None and card.winfo_exists():
-                existing = status_index.get((item.media_type, item.title.strip().lower()))
+                existing = self._find_in_library(status_index, item)
                 card.update_existing_status(existing[1] if existing is not None else None)
 
     def _open_details(self, item: CatalogItem, cover: Optional[ctk.CTkImage]) -> None:
-        existing = self._library_status_index().get((item.media_type, item.title.strip().lower()))
+        existing = self._find_in_library(self._library_status_index(), item)
         CatalogDetailDialog(
             self.winfo_toplevel(),
             item=item,
@@ -369,7 +380,7 @@ class RecommendationsView(ctk.CTkFrame):
         for idx, item in enumerate(self._items):
             row = idx // cols
             col = idx % cols
-            existing = status_index.get((item.media_type, item.title.strip().lower()))
+            existing = self._find_in_library(status_index, item)
             existing_status = existing[1] if existing is not None else None
 
             card = CatalogCard(

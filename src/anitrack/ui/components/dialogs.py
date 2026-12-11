@@ -631,23 +631,24 @@ class LibraryDetailDialog(ctk.CTkToplevel):
         prog_box.grid_columnconfigure(0, weight=1)
 
         pct = f"{anime.progress_percent}%" if anime.progress_percent is not None else "Ongoing"
-        ctk.CTkLabel(
+        self._progress_lbl = ctk.CTkLabel(
             prog_box,
             text=f"Progress: {anime.episodes_display}  ({pct})",
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color=PALETTE["text_primary"],
             anchor="w",
-        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+        )
+        self._progress_lbl.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
 
-        bar = ctk.CTkProgressBar(
+        self._progress_bar = ctk.CTkProgressBar(
             prog_box,
             height=9,
             corner_radius=5,
             fg_color=PALETTE["progress_track"],
             progress_color=STATUS_COLORS[anime.status],
         )
-        bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
-        bar.set(anime.progress_ratio if anime.progress_ratio is not None else 0.45)
+        self._progress_bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
+        self._progress_bar.set(anime.progress_ratio if anime.progress_ratio is not None else 0.45)
 
         if anime.id is not None:
             aid = anime.id
@@ -667,10 +668,10 @@ class LibraryDetailDialog(ctk.CTkToplevel):
                     border_width=0 if delta > 0 else 1,
                     border_color=PALETTE["border"],
                     font=ctk.CTkFont(size=12, weight="bold"),
-                    command=lambda d=delta: self._step_and_close(aid, d),
+                    command=lambda d=delta: self._step_live(aid, d),
                 ).pack(side="left", padx=(0, 6))
 
-            ctk.CTkButton(
+            self._fav_detail_btn = ctk.CTkButton(
                 step_row,
                 text="♥ Unfavorite" if anime.is_favorite else "♡ Favorite",
                 width=100,
@@ -682,8 +683,9 @@ class LibraryDetailDialog(ctk.CTkToplevel):
                 border_width=1,
                 border_color=PALETTE["border"],
                 font=ctk.CTkFont(size=12, weight="bold"),
-                command=lambda: self._fav_and_close(aid),
-            ).pack(side="left", padx=(4, 0))
+                command=lambda: self._fav_live(aid),
+            )
+            self._fav_detail_btn.pack(side="left", padx=(4, 0))
 
         # Personal Notes section
         ctk.CTkLabel(
@@ -765,13 +767,27 @@ class LibraryDetailDialog(ctk.CTkToplevel):
         self.bind("<Escape>", lambda _event: self.destroy())
         self.after(20, self.grab_set)
 
-    def _step_and_close(self, anime_id: int, delta: int) -> None:
-        self._on_increment(anime_id, delta)
-        self.destroy()
+    def _sync_live_widgets(self, updated: Optional[Anime]) -> None:
+        if updated is None or not self.winfo_exists():
+            return
+        self._anime = updated
+        pct = f"{updated.progress_percent}%" if updated.progress_percent is not None else "Ongoing"
+        self._progress_lbl.configure(text=f"Progress: {updated.episodes_display}  ({pct})")
+        self._progress_bar.configure(progress_color=STATUS_COLORS[updated.status])
+        self._progress_bar.set(updated.progress_ratio if updated.progress_ratio is not None else 0.45)
+        if hasattr(self, "_fav_detail_btn"):
+            self._fav_detail_btn.configure(
+                text="♥ Unfavorite" if updated.is_favorite else "♡ Favorite",
+                text_color=PALETTE["favorite_on"] if updated.is_favorite else PALETTE["text_secondary"],
+            )
 
-    def _fav_and_close(self, anime_id: int) -> None:
-        self._on_toggle_favorite(anime_id)
-        self.destroy()
+    def _step_live(self, anime_id: int, delta: int) -> None:
+        updated = self._on_increment(anime_id, delta)
+        self._sync_live_widgets(updated)
+
+    def _fav_live(self, anime_id: int) -> None:
+        updated = self._on_toggle_favorite(anime_id)
+        self._sync_live_widgets(updated)
 
     def _chain_action(self, action: Callable[[], None]) -> None:
         self.destroy()
@@ -904,7 +920,11 @@ class CatalogDetailDialog(ctk.CTkToplevel):
             anchor="w",
         ).grid(row=4, column=0, columnspan=2, sticky="ew", padx=16, pady=(6, 4))
 
-        full_syn = item.full_synopsis or item.synopsis or "No synopsis available."
+        full_syn = (
+            item.full_synopsis
+            or item.synopsis
+            or "Synopsis is not yet listed by the catalog providers."
+        )
         syn_box = ctk.CTkTextbox(
             body,
             height=175,
