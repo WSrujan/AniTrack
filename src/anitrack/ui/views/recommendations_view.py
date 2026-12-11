@@ -12,7 +12,13 @@ from anitrack.models import AnimeStatus, MediaType
 from anitrack.service import AnimeService
 from anitrack.ui.components.dialogs import CatalogDetailDialog
 from anitrack.ui.components.empty_state import EmptyState
-from anitrack.ui.theme import COVER_DOWNLOAD_POOL, PALETTE, SmoothScrollableFrame, refresh_scroll_region
+from anitrack.ui.theme import (
+    COVER_DOWNLOAD_POOL,
+    PALETTE,
+    MainThreadDispatcher,
+    SmoothScrollableFrame,
+    refresh_scroll_region,
+)
 from anitrack.ui.views.discover_view import CatalogCard
 
 
@@ -36,6 +42,8 @@ class RecommendationsView(ctk.CTkFrame):
 
         self._items: list[CatalogItem] = []
         self._catalog_cards: dict[tuple[MediaType, str], CatalogCard] = {}
+        self._card_positions: dict[tuple[MediaType, str], tuple[int, int, int]] = {}
+        self._empty_state: Optional[EmptyState] = None
         self._rendered_signature: Optional[tuple] = None
         self._active_sources: list[str] = []
         self._is_loading = False
@@ -45,6 +53,8 @@ class RecommendationsView(ctk.CTkFrame):
         self._last_resize_width = 0
         self._resize_after_id: Optional[str] = None
         self._loaded_once = False
+        self._dispatcher = MainThreadDispatcher(self)
+        self._dispatcher.start()
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
@@ -184,11 +194,13 @@ class RecommendationsView(ctk.CTkFrame):
                     exclude_keys=exclude_keys,
                     target_media_type=target_type,
                 )
-                self.after(0, lambda: self._on_fetch_success(seq, items, sources))
+                self._dispatcher.post(lambda: self._on_fetch_success(seq, items, sources))
             except CatalogError as exc:
-                self.after(0, lambda: self._on_fetch_error(seq, str(exc)))
+                msg = str(exc)
+                self._dispatcher.post(lambda: self._on_fetch_error(seq, msg))
             except Exception as exc:  # pragma: no cover - defensive guard
-                self.after(0, lambda: self._on_fetch_error(seq, f"Unexpected error: {exc}"))
+                msg = f"Unexpected error: {exc}"
+                self._dispatcher.post(lambda: self._on_fetch_error(seq, msg))
 
         COVER_DOWNLOAD_POOL.submit(worker)
 
@@ -220,7 +232,7 @@ class RecommendationsView(ctk.CTkFrame):
 
     def _on_resize(self, event: object) -> None:
         width = getattr(event, "width", 0)
-        if width <= 0 or width == self._last_resize_width:
+        if width <= 0 or abs(width - self._last_resize_width) < 12:
             return
         self._last_resize_width = width
         if self._resize_after_id is not None:
@@ -314,10 +326,11 @@ class RecommendationsView(ctk.CTkFrame):
             return
         if not self._service.attach_cover_image(anime_id, local_path):
             return
-        try:
-            self.after(0, self._on_library_changed)
-        except Exception:
-            pass
+        self._dispatcher.post(self._on_library_changed)
+
+    def destroy(self) -> None:
+        self._dispatcher.stop()
+        super().destroy()
 
     def _refresh_card_statuses(self) -> None:
         status_index = self._library_status_index()
@@ -366,40 +379,50 @@ class RecommendationsView(ctk.CTkFrame):
     def _render_content(self, *, reset_scroll: bool = False) -> None:
         if self._is_loading or self._error_message or not self._items:
             self._rendered_signature = None
+            for card in self._catalog_cards.values():
+                card.destroy()
             self._catalog_cards.clear()
-            for child in self._scroll_area.winfo_children():
-                child.destroy()
+            self._card_positions.clear()
+            if self._empty_state is not None:
+                self._empty_state.destroy()
+                self._empty_state = None
 
             for col in range(2):
                 self._scroll_area.grid_columnconfigure(col, weight=0, uniform="")
             self._scroll_area.grid_columnconfigure(0, weight=1)
 
             if self._is_loading:
-                EmptyState(
+                self._empty_state = EmptyState(
                     self._scroll_area,
                     title="Generating recommendations...",
                     message="Analyzing your library taste and gathering anime & manga picks.",
-                ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+                )
             elif self._error_message:
-                EmptyState(
+                self._empty_state = EmptyState(
                     self._scroll_area,
                     title="Unable to load recommendations",
                     message=self._error_message,
                     primary_text="Retry",
                     on_primary=self.load_recommendations,
-                ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+                )
             else:
-                EmptyState(
+                self._empty_state = EmptyState(
                     self._scroll_area,
                     title="No new recommendations right now",
                     message="Try switching between All, Anime, or Manga, or refresh your picks.",
                     primary_text="Refresh Picks",
                     on_primary=self.load_recommendations,
-                ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+                )
+            self._empty_state.grid(row=0, column=0, sticky="ew", padx=6, pady=12)
             refresh_scroll_region(self._scroll_area, reset_top=True)
             return
 
+        if self._empty_state is not None:
+            self._empty_state.destroy()
+            self._empty_state = None
+
         cols = self._compute_columns()
+        cols_changed = cols != self._current_cols
         self._current_cols = cols
         signature = (cols, tuple(item.unique_key for item in self._items))
         if signature == self._rendered_signature and self._catalog_cards:
@@ -407,32 +430,44 @@ class RecommendationsView(ctk.CTkFrame):
             return
 
         self._rendered_signature = signature
-        self._catalog_cards.clear()
-        for child in self._scroll_area.winfo_children():
-            child.destroy()
+        if cols_changed or not self._catalog_cards:
+            for col in range(2):
+                self._scroll_area.grid_columnconfigure(col, weight=0, uniform="")
+            for col in range(cols):
+                self._scroll_area.grid_columnconfigure(col, weight=1, uniform="rec_cards")
 
-        for col in range(2):
-            self._scroll_area.grid_columnconfigure(col, weight=0, uniform="")
-        for col in range(cols):
-            self._scroll_area.grid_columnconfigure(col, weight=1, uniform="rec_cards")
+        desired_keys = {item.unique_key for item in self._items}
+        for stale_key in [k for k in self._catalog_cards if k not in desired_keys]:
+            self._catalog_cards.pop(stale_key).destroy()
+            self._card_positions.pop(stale_key, None)
 
         status_index = self._library_status_index()
         for idx, item in enumerate(self._items):
             row = idx // cols
             col = idx % cols
+            key = item.unique_key
+            pos_key = (cols, row, col)
             existing = self._find_in_library(status_index, item)
             existing_status = existing[1] if existing is not None else None
 
-            card = CatalogCard(
-                self._scroll_area,
-                item=item,
-                existing_status=existing_status,
-                catalog_client=self._client,
-                on_quick_add=self._handle_quick_add,
-                on_show_details=self._open_details,
-                on_dismiss=self._handle_dismiss,
-            )
-            card.grid(row=row, column=col, sticky="nsew", padx=6, pady=(0, 12))
-            self._catalog_cards[item.unique_key] = card
+            card = self._catalog_cards.get(key)
+            if card is None:
+                card = CatalogCard(
+                    self._scroll_area,
+                    item=item,
+                    existing_status=existing_status,
+                    catalog_client=self._client,
+                    on_quick_add=self._handle_quick_add,
+                    on_show_details=self._open_details,
+                    on_dismiss=self._handle_dismiss,
+                    dispatcher=self._dispatcher,
+                )
+                self._catalog_cards[key] = card
+            else:
+                card.update_existing_status(existing_status)
+
+            if self._card_positions.get(key) != pos_key:
+                card.grid(row=row, column=col, sticky="nsew", padx=6, pady=(0, 12))
+                self._card_positions[key] = pos_key
 
         refresh_scroll_region(self._scroll_area, reset_top=reset_scroll)

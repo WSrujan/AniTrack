@@ -442,12 +442,21 @@ class LibraryView(ctk.CTkFrame):
         )
         self._sort_menu.grid(row=1, column=3, sticky="ew", padx=(6, 12), pady=(0, 12))
 
-        # Scrollable cards area
-        self._scroll_area = SmoothScrollableFrame(self, fg_color="transparent", corner_radius=0)
+        # Scrollable cards area (auto-loads next batch on scroll)
+        self._scroll_area = SmoothScrollableFrame(
+            self,
+            fg_color="transparent",
+            corner_radius=0,
+            on_scroll_near_end=self._maybe_load_more,
+        )
         self._scroll_area.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 14))
         self._scroll_area.bind("<Configure>", self._on_resize, add=True)
 
         self.refresh()
+
+    def _maybe_load_more(self) -> None:
+        if self._visible_limit < len(self._entries):
+            self._show_more()
 
     def set_status_filter(self, status: AnimeStatus) -> None:
         """Apply a specific status filter (e.g., when navigating from Dashboard)."""
@@ -471,7 +480,7 @@ class LibraryView(ctk.CTkFrame):
 
     def _on_resize(self, event: object) -> None:
         width = getattr(event, "width", 0)
-        if width <= 0 or width == self._last_resize_width:
+        if width <= 0 or abs(width - self._last_resize_width) < 12:
             return
         self._last_resize_width = width
         if self._resize_after_id is not None:

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Optional
+import queue
+from typing import Any, Callable, Optional
 
+import tkinter
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageFont, UnidentifiedImageError
 
@@ -51,7 +53,7 @@ STATUS_COLORS: dict[AnimeStatus, tuple[str, str]] = {
 
 _COVER_CACHE: dict[tuple[str, str, tuple[int, int]], ctk.CTkImage] = {}
 _FONT_CACHE: dict[tuple[int, str], ctk.CTkFont] = {}
-COVER_DOWNLOAD_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="anitrack-cover")
+COVER_DOWNLOAD_POOL = ThreadPoolExecutor(max_workers=10, thread_name_prefix="anitrack-cover")
 
 
 def get_font(size: int, weight: str = "normal") -> ctk.CTkFont:
@@ -62,6 +64,71 @@ def get_font(size: int, weight: str = "normal") -> ctk.CTkFont:
         font = ctk.CTkFont(size=size, weight=weight)
         _FONT_CACHE[key] = font
     return font
+
+
+class MainThreadDispatcher:
+    """Thread-safe queue for marshaling worker-thread callbacks onto the Tk main thread."""
+
+    def __init__(self, widget: Any, interval_ms: int = 25) -> None:
+        self._widget = widget
+        self._interval_ms = interval_ms
+        self._queue: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+        self._after_id: Optional[str] = None
+        self._running = False
+
+    def start(self) -> None:
+        """Start pumping queued UI callbacks on the main thread."""
+        if self._running:
+            return
+        self._running = True
+        self._schedule_next()
+
+    def stop(self) -> None:
+        """Stop polling when the host widget is destroyed."""
+        self._running = False
+        if self._after_id is not None:
+            try:
+                self._widget.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+
+    def post(self, fn: Callable[[], None]) -> None:
+        """Enqueue a callable from any background thread."""
+        self._queue.put(fn)
+
+    def pump_now(self) -> int:
+        """Execute all currently queued callbacks on the main thread."""
+        executed = 0
+        while not self._queue.empty():
+            try:
+                fn = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn()
+            except Exception:
+                pass
+            executed += 1
+        return executed
+
+    def _schedule_next(self) -> None:
+        if not self._running:
+            return
+        try:
+            if not self._widget.winfo_exists():
+                self._running = False
+                return
+            self._after_id = self._widget.after(self._interval_ms, self._tick)
+        except Exception:
+            self._running = False
+
+    def _tick(self) -> None:
+        self._after_id = None
+        if not self._running:
+            return
+        self.pump_now()
+        self._schedule_next()
 
 
 def _create_placeholder_image(title: str, size: tuple[int, int]) -> Image.Image:
@@ -161,17 +228,37 @@ def refresh_scroll_region(scrollable: ctk.CTkScrollableFrame, *, reset_top: bool
 
 
 class SmoothScrollableFrame(ctk.CTkScrollableFrame):
-    """CTkScrollableFrame tuned to avoid Windows scroll blur and wheel backlog."""
+    """CTkScrollableFrame with app-wide hover scrolling, crisp repaints, and infinite-scroll hook."""
 
-    def __init__(self, master: Any, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        master: Any,
+        *,
+        on_scroll_near_end: Optional[Callable[[], None]] = None,
+        **kwargs: Any,
+    ) -> None:
         self._pending_wheel_y = 0
         self._pending_wheel_x = 0
         self._wheel_flush_id: Optional[str] = None
+        self._on_scroll_near_end = on_scroll_near_end
         super().__init__(master, **kwargs)
-        self._parent_canvas.configure(yscrollincrement=18, xscrollincrement=18)
+        self._parent_canvas.configure(yscrollincrement=22, xscrollincrement=22)
+        if self._orientation == "vertical":
+            self._parent_canvas.configure(yscrollcommand=self._handle_yscroll)
 
     def _set_scroll_increments(self) -> None:
-        self._parent_canvas.configure(xscrollincrement=18, yscrollincrement=18)
+        self._parent_canvas.configure(xscrollincrement=22, yscrollincrement=22)
+
+    def _handle_yscroll(self, first: str, last: str) -> None:
+        self._scrollbar.set(first, last)
+        if self._on_scroll_near_end is not None:
+            try:
+                f_val = float(first)
+                l_val = float(last)
+                if l_val >= 0.86 and (l_val - f_val) < 0.995:
+                    self._on_scroll_near_end()
+            except ValueError:
+                pass
 
     def destroy(self) -> None:
         if self._wheel_flush_id is not None:
@@ -182,14 +269,39 @@ class SmoothScrollableFrame(ctk.CTkScrollableFrame):
             self._wheel_flush_id = None
         super().destroy()
 
+    @staticmethod
+    def _is_native_scroll_widget(widget: Any) -> bool:
+        cur = widget
+        while cur is not None:
+            if isinstance(cur, (ctk.CTkTextbox, ctk.CTkSlider, ctk.CTkScrollbar, tkinter.Text)):
+                return True
+            cur = getattr(cur, "master", None)
+        return False
+
     def _mouse_wheel_all(self, event: Any) -> None:
         try:
             if not self.winfo_exists() or not self.winfo_ismapped():
                 return
-            if not self._check_if_valid_scroll(event.widget):
+            top = self.winfo_toplevel()
+            grab = top.grab_current()
+            if grab is not None and grab.winfo_toplevel() != top:
+                return
+
+            x_root = getattr(event, "x_root", None)
+            y_root = getattr(event, "y_root", None)
+            hovered = (
+                self.winfo_containing(x_root, y_root)
+                if (x_root is not None and y_root is not None and x_root >= 0 and y_root >= 0)
+                else None
+            )
+            target = hovered if hovered is not None else getattr(event, "widget", None)
+            if target is None or target.winfo_toplevel() != top:
+                return
+            if self._is_native_scroll_widget(target):
                 return
         except Exception:
             return
+
         delta = getattr(event, "delta", 0)
         if delta == 0:
             num = getattr(event, "num", 0)
@@ -234,4 +346,5 @@ class SmoothScrollableFrame(ctk.CTkScrollableFrame):
             scrolled = True
 
         if scrolled:
-            self._parent_canvas.update_idletasks()
+            # Flush child label/button repaints in the same tick so cards never appear blank while scrolling.
+            self.update_idletasks()

@@ -166,7 +166,7 @@ class DashboardView(SmoothScrollableFrame):
 
     def _on_resize(self, event: object) -> None:
         width = getattr(event, "width", 0)
-        if width <= 0 or width == self._last_resize_width:
+        if width <= 0 or abs(width - self._last_resize_width) < 12:
             return
         self._last_resize_width = width
         if self._resize_after_id is not None:
