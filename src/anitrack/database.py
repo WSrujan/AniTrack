@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, Optional
 
-from anitrack.models import Anime, AnimeStatus, SortOption
+from anitrack.models import Anime, AnimeStatus, MediaType, SortOption
 
 
 def utc_now_iso() -> str:
@@ -66,6 +66,8 @@ class AnimeDatabase:
                 CREATE TABLE IF NOT EXISTS anime (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     title TEXT NOT NULL,
+                    media_type TEXT NOT NULL DEFAULT 'Anime'
+                        CHECK (media_type IN ('Anime', 'Manga')),
                     genre TEXT NOT NULL DEFAULT '',
                     release_year INTEGER,
                     total_episodes INTEGER,
@@ -81,8 +83,24 @@ class AnimeDatabase:
                 );
                 """
             )
+            # Migrate existing databases created prior to media_type support.
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(anime);").fetchall()
+            }
+            if "media_type" not in columns:
+                conn.execute(
+                    """
+                    ALTER TABLE anime
+                    ADD COLUMN media_type TEXT NOT NULL DEFAULT 'Anime'
+                        CHECK (media_type IN ('Anime', 'Manga'));
+                    """
+                )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_anime_status ON anime(status);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_anime_media_type ON anime(media_type);"
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_anime_updated_at ON anime(updated_at DESC);"
@@ -91,9 +109,11 @@ class AnimeDatabase:
     @staticmethod
     def _row_to_anime(row: sqlite3.Row) -> Anime:
         """Convert a SQLite row mapping into an Anime dataclass."""
+        raw_media = row["media_type"] if "media_type" in row.keys() else MediaType.ANIME.value
         return Anime(
             id=row["id"],
             title=row["title"],
+            media_type=MediaType(raw_media),
             genre=row["genre"],
             release_year=row["release_year"],
             total_episodes=row["total_episodes"],
@@ -108,7 +128,7 @@ class AnimeDatabase:
         )
 
     def insert_anime(self, anime: Anime) -> Anime:
-        """Insert a new anime record and return it with its assigned id and timestamps."""
+        """Insert a new anime or manga record and return it with assigned id and timestamps."""
         now = utc_now_iso()
         created_at = anime.created_at or now
         updated_at = anime.updated_at or now
@@ -117,14 +137,15 @@ class AnimeDatabase:
             cursor = conn.execute(
                 """
                 INSERT INTO anime (
-                    title, genre, release_year, total_episodes, watched_episodes,
+                    title, media_type, genre, release_year, total_episodes, watched_episodes,
                     status, personal_rating, cover_image, notes, is_favorite,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     anime.title,
+                    anime.media_type.value,
                     anime.genre,
                     anime.release_year,
                     anime.total_episodes,
@@ -158,12 +179,13 @@ class AnimeDatabase:
         self,
         *,
         search_query: str = "",
+        media_type: Optional[MediaType] = None,
         status: Optional[AnimeStatus] = None,
         genre: str = "",
         favorites_only: bool = False,
         sort_by: SortOption = SortOption.RECENTLY_UPDATED,
     ) -> list[Anime]:
-        """Return anime matching optional filters, sorted by a whitelisted sort mode."""
+        """Return entries matching optional filters, sorted by a whitelisted sort mode."""
         clauses: list[str] = []
         params: list[object] = []
 
@@ -172,6 +194,10 @@ class AnimeDatabase:
             pattern = f"%{self._escape_like(clean_query)}%"
             clauses.append("(title LIKE ? ESCAPE '\\' OR genre LIKE ? ESCAPE '\\' OR notes LIKE ? ESCAPE '\\')")
             params.extend([pattern, pattern, pattern])
+
+        if media_type is not None:
+            clauses.append("media_type = ?")
+            params.append(media_type.value)
 
         if status is not None:
             clauses.append("status = ?")
@@ -204,6 +230,7 @@ class AnimeDatabase:
                 """
                 UPDATE anime
                 SET title = ?,
+                    media_type = ?,
                     genre = ?,
                     release_year = ?,
                     total_episodes = ?,
@@ -218,6 +245,7 @@ class AnimeDatabase:
                 """,
                 (
                     anime.title,
+                    anime.media_type.value,
                     anime.genre,
                     anime.release_year,
                     anime.total_episodes,

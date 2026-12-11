@@ -6,7 +6,7 @@ from typing import Callable, Optional
 
 import customtkinter as ctk
 
-from anitrack.models import Anime, AnimeStatus, SortOption
+from anitrack.models import Anime, AnimeStatus, MediaType, SortOption
 from anitrack.service import AnimeService
 from anitrack.ui.components.anime_card import AnimeCard
 from anitrack.ui.components.empty_state import EmptyState
@@ -60,7 +60,7 @@ class LibraryView(ctk.CTkFrame):
 
         ctk.CTkLabel(
             left_title,
-            text="Anime Library",
+            text="Library",
             font=ctk.CTkFont(size=26, weight="bold"),
             text_color=PALETTE["text_primary"],
             anchor="w",
@@ -80,7 +80,7 @@ class LibraryView(ctk.CTkFrame):
 
         ctk.CTkButton(
             header,
-            text="+ Add Anime",
+            text="+ Add Entry",
             command=self._on_add_anime,
             fg_color=PALETTE["accent"],
             hover_color=PALETTE["accent_hover"],
@@ -99,19 +99,18 @@ class LibraryView(ctk.CTkFrame):
             corner_radius=14,
         )
         toolbar.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 14))
-        toolbar.grid_columnconfigure(0, weight=1)
-        toolbar.grid_columnconfigure(1, weight=1)
-        toolbar.grid_columnconfigure(2, weight=1)
+        for col in range(4):
+            toolbar.grid_columnconfigure(col, weight=1)
 
         search_row = ctk.CTkFrame(toolbar, fg_color="transparent")
-        search_row.grid(row=0, column=0, columnspan=3, sticky="ew", padx=12, pady=(12, 8))
+        search_row.grid(row=0, column=0, columnspan=4, sticky="ew", padx=12, pady=(12, 8))
         search_row.grid_columnconfigure(0, weight=1)
 
         self._search_var = ctk.StringVar(value="")
         self._search_entry = ctk.CTkEntry(
             search_row,
             textvariable=self._search_var,
-            placeholder_text="Search by title, genre, or notes...",
+            placeholder_text="Search anime or manga by title, genre, or notes...",
             height=36,
             fg_color=PALETTE["bg_input"],
             border_color=PALETTE["border"],
@@ -132,6 +131,20 @@ class LibraryView(ctk.CTkFrame):
         )
         self._favorites_switch.grid(row=0, column=1, sticky="e")
 
+        self._type_var = ctk.StringVar(value="All Types")
+        self._type_menu = ctk.CTkOptionMenu(
+            toolbar,
+            values=["All Types", *MediaType.values()],
+            variable=self._type_var,
+            command=lambda _val: self.refresh(),
+            height=34,
+            fg_color=PALETTE["bg_input"],
+            button_color=PALETTE["accent"],
+            button_hover_color=PALETTE["accent_hover"],
+            text_color=PALETTE["text_primary"],
+        )
+        self._type_menu.grid(row=1, column=0, sticky="ew", padx=(12, 6), pady=(0, 12))
+
         self._status_var = ctk.StringVar(value="All Statuses")
         self._status_menu = ctk.CTkOptionMenu(
             toolbar,
@@ -144,7 +157,7 @@ class LibraryView(ctk.CTkFrame):
             button_hover_color=PALETTE["accent_hover"],
             text_color=PALETTE["text_primary"],
         )
-        self._status_menu.grid(row=1, column=0, sticky="ew", padx=(12, 6), pady=(0, 12))
+        self._status_menu.grid(row=1, column=1, sticky="ew", padx=6, pady=(0, 12))
 
         self._genre_var = ctk.StringVar(value="All Genres")
         self._genre_menu = ctk.CTkOptionMenu(
@@ -158,7 +171,7 @@ class LibraryView(ctk.CTkFrame):
             button_hover_color=PALETTE["accent_hover"],
             text_color=PALETTE["text_primary"],
         )
-        self._genre_menu.grid(row=1, column=1, sticky="ew", padx=6, pady=(0, 12))
+        self._genre_menu.grid(row=1, column=2, sticky="ew", padx=6, pady=(0, 12))
 
         self._sort_var = ctk.StringVar(value=SortOption.RECENTLY_UPDATED.value)
         self._sort_menu = ctk.CTkOptionMenu(
@@ -172,7 +185,7 @@ class LibraryView(ctk.CTkFrame):
             button_hover_color=PALETTE["accent_hover"],
             text_color=PALETTE["text_primary"],
         )
-        self._sort_menu.grid(row=1, column=2, sticky="ew", padx=(6, 12), pady=(0, 12))
+        self._sort_menu.grid(row=1, column=3, sticky="ew", padx=(6, 12), pady=(0, 12))
 
         # Scrollable cards area
         self._scroll_area = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
@@ -189,6 +202,7 @@ class LibraryView(ctk.CTkFrame):
     def clear_filters(self) -> None:
         """Reset all search, filter, and favorite controls to defaults."""
         self._search_var.set("")
+        self._type_var.set("All Types")
         self._status_var.set("All Statuses")
         self._genre_var.set("All Genres")
         self._favorites_var.set(False)
@@ -223,13 +237,14 @@ class LibraryView(ctk.CTkFrame):
     def _has_active_filters(self) -> bool:
         return bool(
             self._search_var.get().strip()
+            or self._type_var.get() != "All Types"
             or self._status_var.get() != "All Statuses"
             or self._genre_var.get() != "All Genres"
             or self._favorites_var.get()
         )
 
     def refresh(self) -> None:
-        """Reload genre options and filtered anime cards from the service."""
+        """Reload genre options and filtered anime/manga cards from the service."""
         self._search_after_id = None
 
         genres = self._service.get_all_genres()
@@ -240,6 +255,10 @@ class LibraryView(ctk.CTkFrame):
         if self._genre_var.get() not in genre_values:
             self._genre_var.set("All Genres")
 
+        type_text = self._type_var.get()
+        media_filter: Optional[MediaType] = (
+            None if type_text == "All Types" else MediaType(type_text)
+        )
         status_text = self._status_var.get()
         status_filter: Optional[AnimeStatus] = (
             None if status_text == "All Statuses" else AnimeStatus(status_text)
@@ -250,6 +269,7 @@ class LibraryView(ctk.CTkFrame):
 
         self._entries = self._service.list_anime(
             search_query=self._search_var.get(),
+            media_type=media_filter,
             status=status_filter,
             genre=genre_filter,
             favorites_only=self._favorites_var.get(),

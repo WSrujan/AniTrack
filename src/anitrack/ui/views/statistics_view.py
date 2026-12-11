@@ -54,9 +54,9 @@ class StatisticsView(ctk.CTkScrollableFrame):
 
         self._episodes_card = StatCard(
             kpi_row,
-            title="TOTAL EPISODES WATCHED",
-            value="0",
-            subtitle="Cumulative episode count",
+            title="EPISODES & CHAPTERS",
+            value="0 eps",
+            subtitle="0 chapters read",
             accent_color=PALETTE["accent"],
         )
         self._episodes_card.grid(row=0, column=0, sticky="ew", padx=(0, 6))
@@ -203,18 +203,21 @@ class StatisticsView(ctk.CTkScrollableFrame):
         """Recompute and re-render all statistics panels."""
         stats = self._service.get_statistics_summary(top_genres_limit=8)
 
-        self._episodes_card.update_data(value=f"{stats.total_episodes_watched:,}")
+        self._episodes_card.update_data(
+            value=f"{stats.total_episodes_watched:,} eps",
+            subtitle=f"{stats.total_chapters_read:,} chapters read",
+        )
         if stats.average_rating is not None:
             self._avg_rating_card.update_data(
                 value=f"{stats.average_rating:.2f} / 10",
-                subtitle=f"Based on {stats.rated_count} rated anime",
+                subtitle=f"Based on {stats.rated_count} rated titles",
             )
         else:
             self._avg_rating_card.update_data(value="N/A", subtitle="No rated titles yet")
 
         self._library_size_card.update_data(
             value=str(stats.total_anime),
-            subtitle=f"{stats.ongoing_count} ongoing (unknown total)",
+            subtitle=f"{stats.anime_count} anime • {stats.manga_count} manga • {stats.ongoing_count} ongoing",
         )
         self._favorites_card.update_data(value=str(stats.favorites_count))
 

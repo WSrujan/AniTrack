@@ -20,6 +20,8 @@ from typing import Any, Optional
 
 from PIL import Image, UnidentifiedImageError
 
+from anitrack.models import MediaType
+
 ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 USER_AGENT = "AniTrack/1.0 (+https://github.com/WSrujan/AniTrack)"
 MAX_JSON_BYTES = 2 * 1024 * 1024  # 2 MiB upper bound on API responses
@@ -80,10 +82,10 @@ def _read_bounded(response: Any, max_bytes: int) -> bytes:
 
 
 class CatalogCategory(str, Enum):
-    """Catalog filter modes for discovering anime."""
+    """Catalog filter modes for discovering anime and manga."""
 
-    AIRING = "Currently Airing"
-    RELEASED = "Released Anime"
+    AIRING = "Airing / Publishing"
+    RELEASED = "Released"
 
     @classmethod
     def values(cls) -> list[str]:
@@ -118,9 +120,10 @@ _STATUS_MAPPING: dict[CatalogCategory, str] = {
 }
 
 _CATALOG_QUERY = """
-query DiscoverAnime(
+query DiscoverMedia(
   $page: Int,
   $perPage: Int,
+  $mediaType: MediaType,
   $status: MediaStatus,
   $sort: [MediaSort],
   $search: String
@@ -131,7 +134,7 @@ query DiscoverAnime(
       hasNextPage
     }
     media(
-      type: ANIME,
+      type: $mediaType,
       isAdult: false,
       status: $status,
       sort: $sort,
@@ -143,6 +146,7 @@ query DiscoverAnime(
         romaji
       }
       episodes
+      chapters
       seasonYear
       startDate {
         year
@@ -161,12 +165,12 @@ query DiscoverAnime(
 
 
 class CatalogError(RuntimeError):
-    """Raised when fetching the remote anime catalog fails."""
+    """Raised when fetching the remote anime/manga catalog fails."""
 
 
 @dataclass(frozen=True)
 class CatalogItem:
-    """Represents a single anime returned from the online catalog."""
+    """Represents a single anime or manga returned from the online catalog."""
 
     external_id: int
     title: str
@@ -177,6 +181,7 @@ class CatalogItem:
     community_score: Optional[float]
     cover_url: str
     synopsis: str
+    media_type: MediaType = MediaType.ANIME
 
     @property
     def genres_text(self) -> str:
@@ -185,7 +190,11 @@ class CatalogItem:
 
     @property
     def episodes_label(self) -> str:
-        """Return human-readable episode count label."""
+        """Return human-readable episode or chapter count label."""
+        if self.media_type == MediaType.MANGA:
+            if self.total_episodes is None:
+                return "Ongoing (? ch)"
+            return f"{self.total_episodes} ch"
         if self.total_episodes is None:
             return "Ongoing (? eps)"
         unit = "ep" if self.total_episodes == 1 else "eps"
@@ -204,7 +213,7 @@ def clean_synopsis(raw_text: Optional[str], max_length: int = 220) -> str:
     return normalized[: max_length - 3].rstrip() + "..."
 
 
-def parse_anilist_media(item: dict[str, Any]) -> CatalogItem:
+def parse_anilist_media(item: dict[str, Any], *, media_type: MediaType = MediaType.ANIME) -> CatalogItem:
     """Convert one AniList GraphQL media object into a CatalogItem."""
     title_obj = item.get("title") or {}
     title = (title_obj.get("english") or title_obj.get("romaji") or "Untitled").strip()
@@ -218,10 +227,13 @@ def parse_anilist_media(item: dict[str, Any]) -> CatalogItem:
     community_score = round(float(raw_score) / 10.0, 1) if raw_score is not None else None
 
     raw_status = str(item.get("status") or "").upper()
-    release_status = "Currently Airing" if raw_status == "RELEASING" else "Released"
+    if raw_status == "RELEASING":
+        release_status = "Publishing" if media_type == MediaType.MANGA else "Currently Airing"
+    else:
+        release_status = "Released"
 
-    raw_episodes = item.get("episodes")
-    total_episodes = int(raw_episodes) if isinstance(raw_episodes, int) and raw_episodes > 0 else None
+    raw_units = item.get("chapters") if media_type == MediaType.MANGA else item.get("episodes")
+    total_episodes = int(raw_units) if isinstance(raw_units, int) and raw_units > 0 else None
 
     cover_obj = item.get("coverImage") or {}
     raw_cover_url = str(cover_obj.get("large") or "").strip()
@@ -239,11 +251,12 @@ def parse_anilist_media(item: dict[str, Any]) -> CatalogItem:
         community_score=community_score,
         cover_url=cover_url,
         synopsis=clean_synopsis(item.get("description")),
+        media_type=media_type,
     )
 
 
 class AnimeCatalogClient:
-    """Fetches currently airing and released anime from AniList GraphQL."""
+    """Fetches currently airing/publishing and released anime & manga from AniList GraphQL."""
 
     def __init__(self, endpoint: str = ANILIST_GRAPHQL_URL, timeout: float = 12.0) -> None:
         if not is_safe_https_url(endpoint):
@@ -254,13 +267,14 @@ class AnimeCatalogClient:
     def fetch_anime(
         self,
         *,
+        media_type: MediaType = MediaType.ANIME,
         category: CatalogCategory = CatalogCategory.AIRING,
         search_query: str = "",
         sort_by: CatalogSort = CatalogSort.TRENDING,
         page: int = 1,
         per_page: int = 18,
     ) -> tuple[list[CatalogItem], bool]:
-        """Fetch a page of currently airing or released anime.
+        """Fetch a page of currently airing/publishing or released anime/manga.
 
         Returns `(items, has_next_page)`.
         """
@@ -273,6 +287,7 @@ class AnimeCatalogClient:
         variables: dict[str, Any] = {
             "page": bounded_page,
             "perPage": max(1, min(per_page, 30)),
+            "mediaType": "MANGA" if media_type == MediaType.MANGA else "ANIME",
             "status": _STATUS_MAPPING[category],
             "sort": sort_list,
         }
@@ -317,7 +332,7 @@ class AnimeCatalogClient:
         page_info = page_data.get("pageInfo") or {}
         media_list = page_data.get("media") or []
 
-        items = [parse_anilist_media(entry) for entry in media_list]
+        items = [parse_anilist_media(entry, media_type=media_type) for entry in media_list]
         has_next = bool(page_info.get("hasNextPage", False))
         return items, has_next
 

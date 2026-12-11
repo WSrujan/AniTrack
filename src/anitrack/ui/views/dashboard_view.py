@@ -67,7 +67,7 @@ class DashboardView(ctk.CTkScrollableFrame):
 
         ctk.CTkLabel(
             title_block,
-            text="Your personal anime library snapshot and recent activity.",
+            text="Your personal anime and manga library snapshot.",
             font=ctk.CTkFont(size=13),
             text_color=PALETTE["text_secondary"],
             anchor="w",
@@ -75,7 +75,7 @@ class DashboardView(ctk.CTkScrollableFrame):
 
         ctk.CTkButton(
             header,
-            text="+ Add Anime",
+            text="+ Add Entry",
             command=self._on_add_anime,
             fg_color=PALETTE["accent"],
             hover_color=PALETTE["accent_hover"],
@@ -85,7 +85,7 @@ class DashboardView(ctk.CTkScrollableFrame):
             font=ctk.CTkFont(size=13, weight="bold"),
         ).grid(row=0, column=1, sticky="e")
 
-        # Top Hero KPI row (Total Anime, Total Episodes Watched, Favorites)
+        # Top Hero KPI row (Total Library, Episodes & Chapters, Favorites)
         hero_grid = ctk.CTkFrame(self, fg_color="transparent")
         hero_grid.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 14))
         for col in range(3):
@@ -93,18 +93,18 @@ class DashboardView(ctk.CTkScrollableFrame):
 
         self._total_card = StatCard(
             hero_grid,
-            title="TOTAL ANIME",
+            title="TOTAL LIBRARY",
             value="0",
-            subtitle="Titles in your library",
+            subtitle="0 anime • 0 manga",
             accent_color=PALETTE["accent"],
         )
         self._total_card.grid(row=0, column=0, sticky="ew", padx=(0, 8))
 
         self._episodes_card = StatCard(
             hero_grid,
-            title="EPISODES WATCHED",
-            value="0",
-            subtitle="Across all series",
+            title="EPISODES & CHAPTERS",
+            value="0 eps",
+            subtitle="0 chapters read",
             accent_color=("#6366F1", "#A855F7"),
         )
         self._episodes_card.grid(row=0, column=1, sticky="ew", padx=4)
@@ -183,9 +183,12 @@ class DashboardView(ctk.CTkScrollableFrame):
 
         self._total_card.update_data(
             value=str(summary.total_anime),
-            subtitle="Title in your library" if summary.total_anime == 1 else "Titles in your library",
+            subtitle=f"{summary.anime_count} anime • {summary.manga_count} manga",
         )
-        self._episodes_card.update_data(value=f"{summary.total_episodes_watched:,}")
+        self._episodes_card.update_data(
+            value=f"{summary.total_episodes_watched:,} eps",
+            subtitle=f"{summary.total_chapters_read:,} chapters read",
+        )
         self._favorites_card.update_data(value=str(summary.favorites_count))
 
         status_map = {

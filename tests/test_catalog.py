@@ -24,6 +24,7 @@ from anitrack.catalog import (  # noqa: E402
     is_safe_https_url,
     parse_anilist_media,
 )
+from anitrack.models import MediaType  # noqa: E402
 
 
 class _FakeHTTPResponse:
@@ -90,6 +91,25 @@ class TestCatalogClient(unittest.TestCase):
         self.assertEqual(released.total_episodes, 28)
         self.assertEqual(released.episodes_label, "28 eps")
         self.assertEqual(released.community_score, 9.1)
+
+        manga_raw = {
+            "id": 30002,
+            "title": {"english": "Berserk", "romaji": "Berserk"},
+            "episodes": None,
+            "chapters": 376,
+            "seasonYear": None,
+            "startDate": {"year": 1989},
+            "averageScore": 93,
+            "genres": ["Action", "Dark Fantasy"],
+            "status": "RELEASING",
+            "description": "Guts battles fate.",
+            "coverImage": {"large": "https://s4.anilist.co/berserk.jpg"},
+        }
+        manga = parse_anilist_media(manga_raw, media_type=MediaType.MANGA)
+        self.assertEqual(manga.media_type, MediaType.MANGA)
+        self.assertEqual(manga.release_status, "Publishing")
+        self.assertEqual(manga.total_episodes, 376)
+        self.assertEqual(manga.episodes_label, "376 ch")
 
     def test_fetch_anime_parses_response_and_handles_network_errors(self) -> None:
         client = AnimeCatalogClient()

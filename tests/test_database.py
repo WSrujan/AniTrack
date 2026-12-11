@@ -12,7 +12,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from anitrack.database import AnimeDatabase  # noqa: E402
-from anitrack.models import Anime, AnimeStatus, SortOption  # noqa: E402
+from anitrack.models import Anime, AnimeStatus, MediaType, SortOption  # noqa: E402
 
 
 class TestAnimeDatabase(unittest.TestCase):
@@ -113,6 +113,68 @@ class TestAnimeDatabase(unittest.TestCase):
         reloaded = self.db.get_anime(saved.id)
         assert reloaded is not None
         self.assertEqual(reloaded.cover_image, "covers/a.jpg")
+
+    def test_manga_persistence_filter_and_legacy_db_migration(self) -> None:
+        manga = self.db.insert_anime(
+            Anime(
+                title="Berserk",
+                media_type=MediaType.MANGA,
+                genre="Action, Dark Fantasy",
+                total_episodes=None,
+                watched_episodes=376,
+                status=AnimeStatus.WATCHING,
+            )
+        )
+        self.db.insert_anime(
+            Anime(
+                title="Berserk",
+                media_type=MediaType.ANIME,
+                total_episodes=25,
+                watched_episodes=25,
+                status=AnimeStatus.COMPLETED,
+            )
+        )
+        self.assertEqual(manga.media_type, MediaType.MANGA)
+        self.assertEqual(manga.episodes_display, "376 / ? ch")
+        only_manga = self.db.list_anime(media_type=MediaType.MANGA)
+        self.assertEqual(len(only_manga), 1)
+        self.assertEqual(only_manga[0].media_type, MediaType.MANGA)
+
+        # Verify legacy DB without media_type column migrates cleanly
+        import sqlite3
+
+        legacy_path = Path(self._tmp_dir.name) / "legacy.db"
+        conn = sqlite3.connect(legacy_path)
+        conn.execute(
+            """
+            CREATE TABLE anime (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                genre TEXT NOT NULL DEFAULT '',
+                release_year INTEGER,
+                total_episodes INTEGER,
+                watched_episodes INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'Planned',
+                personal_rating REAL,
+                cover_image TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                is_favorite INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO anime (title, created_at, updated_at) VALUES ('Old Anime', '2026-01-01', '2026-01-01');"
+        )
+        conn.commit()
+        conn.close()
+
+        migrated_db = AnimeDatabase(legacy_path)
+        migrated_db.initialize()
+        entries = migrated_db.list_anime()
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0].media_type, MediaType.ANIME)
 
     def test_filtering_and_sorting_modes(self) -> None:
         self.db.insert_anime(

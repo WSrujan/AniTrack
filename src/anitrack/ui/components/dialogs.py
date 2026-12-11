@@ -7,7 +7,7 @@ from typing import Any, Callable, Optional
 
 import customtkinter as ctk
 
-from anitrack.models import Anime, AnimeStatus, ValidationError
+from anitrack.models import Anime, AnimeStatus, MediaType, ValidationError
 from anitrack.ui.theme import PALETTE
 
 
@@ -125,10 +125,10 @@ class AnimeFormDialog(ctk.CTkToplevel):
         self._anime = anime
 
         is_edit = anime is not None
-        self.title("Edit Anime" if is_edit else "Add New Anime")
-        self.minsize(520, 620)
+        self.title("Edit Library Entry" if is_edit else "Add Anime or Manga")
+        self.minsize(520, 650)
         self.transient(master)
-        _center_toplevel(self, master, 560, 670)
+        _center_toplevel(self, master, 560, 700)
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -146,7 +146,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             container,
-            text="Edit Anime Details" if is_edit else "Add Anime to Library",
+            text="Edit Entry Details" if is_edit else "Add Anime or Manga",
             font=ctk.CTkFont(size=20, weight="bold"),
             text_color=PALETTE["text_primary"],
             anchor="w",
@@ -171,8 +171,27 @@ class AnimeFormDialog(ctk.CTkToplevel):
         )
         self._error_label.pack(fill="x", padx=12, pady=8)
 
+        # Media Type (Anime | Manga)
+        self._add_label(container, "Media Type", row=2, col=0, colspan=2)
+        self._media_type_var = ctk.StringVar(
+            value=anime.media_type.value if anime else MediaType.ANIME.value
+        )
+        self._media_type_seg = ctk.CTkSegmentedButton(
+            container,
+            values=MediaType.values(),
+            variable=self._media_type_var,
+            command=lambda _val: self._update_unit_labels(),
+            selected_color=PALETTE["accent"],
+            selected_hover_color=PALETTE["accent_hover"],
+            unselected_color=PALETTE["bg_input"],
+            unselected_hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_primary"],
+            height=34,
+        )
+        self._media_type_seg.grid(row=3, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 10))
+
         # Title
-        self._add_label(container, "Title *", row=2, col=0, colspan=2)
+        self._add_label(container, "Title *", row=4, col=0, colspan=2)
         self._title_entry = ctk.CTkEntry(
             container,
             placeholder_text="e.g., Frieren: Beyond Journey's End",
@@ -180,11 +199,11 @@ class AnimeFormDialog(ctk.CTkToplevel):
             fg_color=PALETTE["bg_input"],
             border_color=PALETTE["border"],
         )
-        self._title_entry.grid(row=3, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 10))
+        self._title_entry.grid(row=5, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 10))
 
         # Genre & Year
-        self._add_label(container, "Genres (comma-separated)", row=4, col=0)
-        self._add_label(container, "Release Year", row=4, col=1)
+        self._add_label(container, "Genres (comma-separated)", row=6, col=0)
+        self._add_label(container, "Release Year", row=6, col=1)
 
         self._genre_entry = ctk.CTkEntry(
             container,
@@ -193,7 +212,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
             fg_color=PALETTE["bg_input"],
             border_color=PALETTE["border"],
         )
-        self._genre_entry.grid(row=5, column=0, sticky="ew", padx=(16, 8), pady=(0, 10))
+        self._genre_entry.grid(row=7, column=0, sticky="ew", padx=(16, 8), pady=(0, 10))
 
         self._year_entry = ctk.CTkEntry(
             container,
@@ -202,11 +221,11 @@ class AnimeFormDialog(ctk.CTkToplevel):
             fg_color=PALETTE["bg_input"],
             border_color=PALETTE["border"],
         )
-        self._year_entry.grid(row=5, column=1, sticky="ew", padx=(8, 16), pady=(0, 10))
+        self._year_entry.grid(row=7, column=1, sticky="ew", padx=(8, 16), pady=(0, 10))
 
         # Status & Rating
-        self._add_label(container, "Watching Status", row=6, col=0)
-        self._add_label(container, "Personal Rating (0.0 – 10.0)", row=6, col=1)
+        self._add_label(container, "Status", row=8, col=0)
+        self._add_label(container, "Personal Rating (0.0 – 10.0)", row=8, col=1)
 
         self._status_var = ctk.StringVar(
             value=anime.status.value if anime else AnimeStatus.WATCHING.value
@@ -221,7 +240,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
             button_hover_color=PALETTE["accent_hover"],
             text_color=PALETTE["text_primary"],
         )
-        self._status_menu.grid(row=7, column=0, sticky="ew", padx=(16, 8), pady=(0, 10))
+        self._status_menu.grid(row=9, column=0, sticky="ew", padx=(16, 8), pady=(0, 10))
 
         self._rating_entry = ctk.CTkEntry(
             container,
@@ -230,11 +249,11 @@ class AnimeFormDialog(ctk.CTkToplevel):
             fg_color=PALETTE["bg_input"],
             border_color=PALETTE["border"],
         )
-        self._rating_entry.grid(row=7, column=1, sticky="ew", padx=(8, 16), pady=(0, 10))
+        self._rating_entry.grid(row=9, column=1, sticky="ew", padx=(8, 16), pady=(0, 10))
 
-        # Episodes row
-        self._add_label(container, "Watched Episodes", row=8, col=0)
-        self._add_label(container, "Total Episodes", row=8, col=1)
+        # Episodes / Chapters row
+        self._watched_label = self._add_label(container, "Watched Episodes", row=10, col=0)
+        self._total_label = self._add_label(container, "Total Episodes", row=10, col=1)
 
         self._watched_entry = ctk.CTkEntry(
             container,
@@ -243,7 +262,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
             fg_color=PALETTE["bg_input"],
             border_color=PALETTE["border"],
         )
-        self._watched_entry.grid(row=9, column=0, sticky="ew", padx=(16, 8), pady=(0, 8))
+        self._watched_entry.grid(row=11, column=0, sticky="ew", padx=(16, 8), pady=(0, 8))
 
         self._total_entry = ctk.CTkEntry(
             container,
@@ -252,7 +271,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
             fg_color=PALETTE["bg_input"],
             border_color=PALETTE["border"],
         )
-        self._total_entry.grid(row=9, column=1, sticky="ew", padx=(8, 16), pady=(0, 8))
+        self._total_entry.grid(row=11, column=1, sticky="ew", padx=(8, 16), pady=(0, 8))
 
         # Ongoing & Favorite checkboxes
         self._ongoing_var = ctk.BooleanVar(
@@ -260,7 +279,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
         )
         self._ongoing_check = ctk.CTkCheckBox(
             container,
-            text="Ongoing anime (unknown total episodes)",
+            text="Ongoing (unknown total episodes)",
             variable=self._ongoing_var,
             command=self._toggle_ongoing,
             fg_color=PALETTE["accent"],
@@ -268,7 +287,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
             text_color=PALETTE["text_secondary"],
             font=ctk.CTkFont(size=12),
         )
-        self._ongoing_check.grid(row=10, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 8))
+        self._ongoing_check.grid(row=12, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 8))
 
         self._favorite_var = ctk.BooleanVar(value=anime.is_favorite if anime else False)
         self._favorite_check = ctk.CTkCheckBox(
@@ -280,12 +299,12 @@ class AnimeFormDialog(ctk.CTkToplevel):
             text_color=PALETTE["text_secondary"],
             font=ctk.CTkFont(size=12),
         )
-        self._favorite_check.grid(row=11, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 12))
+        self._favorite_check.grid(row=13, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 12))
 
         # Cover image picker
-        self._add_label(container, "Cover Image Path (optional)", row=12, col=0, colspan=2)
+        self._add_label(container, "Cover Image Path (optional)", row=14, col=0, colspan=2)
         cover_row = ctk.CTkFrame(container, fg_color="transparent")
-        cover_row.grid(row=13, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 10))
+        cover_row.grid(row=15, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 10))
         cover_row.grid_columnconfigure(0, weight=1)
 
         self._cover_entry = ctk.CTkEntry(
@@ -324,7 +343,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
         ).grid(row=0, column=2)
 
         # Notes
-        self._add_label(container, "Personal Notes", row=14, col=0, colspan=2)
+        self._add_label(container, "Personal Notes", row=16, col=0, colspan=2)
         self._notes_box = ctk.CTkTextbox(
             container,
             height=96,
@@ -334,7 +353,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
             corner_radius=8,
             wrap="word",
         )
-        self._notes_box.grid(row=15, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 12))
+        self._notes_box.grid(row=17, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 12))
 
         # Action footer outside scrollable frame
         footer = ctk.CTkFrame(self, fg_color="transparent")
@@ -357,7 +376,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
 
         ctk.CTkButton(
             footer,
-            text="Save Changes" if is_edit else "Add Anime",
+            text="Save Changes" if is_edit else "Save Entry",
             command=self._submit,
             fg_color=PALETTE["accent"],
             hover_color=PALETTE["accent_hover"],
@@ -372,6 +391,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
         else:
             self._watched_entry.insert(0, "0")
             self._toggle_ongoing()
+        self._update_unit_labels()
 
         self.bind("<Escape>", lambda _event: self.destroy())
         self.after(20, self.grab_set)
@@ -385,15 +405,29 @@ class AnimeFormDialog(ctk.CTkToplevel):
         row: int,
         col: int,
         colspan: int = 1,
-    ) -> None:
+    ) -> ctk.CTkLabel:
         padx = (16, 16) if colspan == 2 else ((16, 8) if col == 0 else (8, 16))
-        ctk.CTkLabel(
+        lbl = ctk.CTkLabel(
             parent,
             text=text,
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color=PALETTE["text_secondary"],
             anchor="w",
-        ).grid(row=row, column=col, columnspan=colspan, sticky="ew", padx=padx, pady=(0, 4))
+        )
+        lbl.grid(row=row, column=col, columnspan=colspan, sticky="ew", padx=padx, pady=(0, 4))
+        return lbl
+
+    def _update_unit_labels(self) -> None:
+        is_manga = self._media_type_var.get() == MediaType.MANGA.value
+        self._watched_label.configure(text="Read Chapters" if is_manga else "Watched Episodes")
+        self._total_label.configure(text="Total Chapters" if is_manga else "Total Episodes")
+        self._ongoing_check.configure(
+            text="Ongoing manga (unknown total chapters)"
+            if is_manga
+            else "Ongoing anime (unknown total episodes)"
+        )
+        if not self._ongoing_var.get():
+            self._total_entry.configure(placeholder_text="e.g., 120" if is_manga else "e.g., 24")
 
     def _populate(self, anime: Anime) -> None:
         self._title_entry.insert(0, anime.title)
@@ -443,6 +477,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
 
         payload: dict[str, Any] = {
             "title": self._title_entry.get(),
+            "media_type": self._media_type_var.get(),
             "genre": self._genre_entry.get(),
             "release_year": self._year_entry.get().strip() or None,
             "total_episodes": total_raw,

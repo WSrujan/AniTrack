@@ -16,7 +16,7 @@ from anitrack.catalog import (
     CatalogItem,
     CatalogSort,
 )
-from anitrack.models import AnimeStatus
+from anitrack.models import AnimeStatus, MediaType
 from anitrack.service import AnimeService
 from anitrack.ui.components.empty_state import EmptyState
 from anitrack.ui.theme import PALETTE, STATUS_COLORS, load_cover_ctk_image
@@ -84,7 +84,19 @@ class CatalogCard(ctk.CTkFrame):
         meta_row = ctk.CTkFrame(self, fg_color="transparent")
         meta_row.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=(2, 4))
 
-        is_airing = item.release_status == "Currently Airing"
+        is_manga = item.media_type == MediaType.MANGA
+        ctk.CTkLabel(
+            meta_row,
+            text=item.media_type.value,
+            fg_color=("#CCFBF1", "#134E4A") if is_manga else PALETTE["accent_soft"],
+            text_color=("#0F766E", "#5EEAD4") if is_manga else PALETTE["accent_text"],
+            corner_radius=6,
+            padx=6,
+            pady=2,
+            font=ctk.CTkFont(size=10, weight="bold"),
+        ).pack(side="left", padx=(0, 5))
+
+        is_airing = item.release_status in ("Currently Airing", "Publishing")
         rel_color = ("#059669", "#10B981") if is_airing else ("#2563EB", "#3B82F6")
         ctk.CTkLabel(
             meta_row,
@@ -146,16 +158,23 @@ class CatalogCard(ctk.CTkFrame):
         )
         self._synopsis_label.grid(row=3, column=1, sticky="ew", padx=(0, 12), pady=(0, 8))
 
-        # Quick add buttons: Watching | Watched | Next to Watch
+        # Quick add buttons: Watching/Reading | Watched/Read | Next to Watch/Read
         actions_row = ctk.CTkFrame(self, fg_color="transparent")
         actions_row.grid(row=4, column=1, sticky="ew", padx=(0, 12), pady=(0, 12))
 
         self._quick_buttons: dict[AnimeStatus, tuple[str, ctk.CTkButton]] = {}
-        quick_options: list[tuple[str, AnimeStatus]] = [
-            ("Watching", AnimeStatus.WATCHING),
-            ("Watched", AnimeStatus.COMPLETED),
-            ("Next to Watch", AnimeStatus.PLANNED),
-        ]
+        if is_manga:
+            quick_options: list[tuple[str, AnimeStatus]] = [
+                ("Reading", AnimeStatus.WATCHING),
+                ("Read", AnimeStatus.COMPLETED),
+                ("Next to Read", AnimeStatus.PLANNED),
+            ]
+        else:
+            quick_options = [
+                ("Watching", AnimeStatus.WATCHING),
+                ("Watched", AnimeStatus.COMPLETED),
+                ("Next to Watch", AnimeStatus.PLANNED),
+            ]
 
         for idx, (label, target_status) in enumerate(quick_options):
             btn = ctk.CTkButton(
@@ -270,7 +289,7 @@ class DiscoverView(ctk.CTkFrame):
 
         ctk.CTkLabel(
             header,
-            text="Discover Anime",
+            text="Discover Anime & Manga",
             font=ctk.CTkFont(size=26, weight="bold"),
             text_color=PALETTE["text_primary"],
             anchor="w",
@@ -278,7 +297,7 @@ class DiscoverView(ctk.CTkFrame):
 
         ctk.CTkLabel(
             header,
-            text="Browse currently airing and released anime, then add them to Watching, Watched, or Next to Watch.",
+            text="Browse airing anime, publishing manga, and released titles to add to your library.",
             font=ctk.CTkFont(size=13),
             text_color=PALETTE["text_secondary"],
             anchor="w",
@@ -293,11 +312,29 @@ class DiscoverView(ctk.CTkFrame):
             corner_radius=14,
         )
         toolbar.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 14))
-        toolbar.grid_columnconfigure(1, weight=1)
+        toolbar.grid_columnconfigure(0, weight=1)
+
+        top_controls = ctk.CTkFrame(toolbar, fg_color="transparent")
+        top_controls.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 8))
+
+        self._media_type_var = ctk.StringVar(value=MediaType.ANIME.value)
+        self._media_type_seg = ctk.CTkSegmentedButton(
+            top_controls,
+            values=MediaType.values(),
+            variable=self._media_type_var,
+            command=self._on_filter_changed,
+            selected_color=PALETTE["accent"],
+            selected_hover_color=PALETTE["accent_hover"],
+            unselected_color=PALETTE["bg_input"],
+            unselected_hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_primary"],
+            height=34,
+        )
+        self._media_type_seg.pack(side="left", padx=(0, 8))
 
         self._category_var = ctk.StringVar(value=CatalogCategory.AIRING.value)
         self._category_seg = ctk.CTkSegmentedButton(
-            toolbar,
+            top_controls,
             values=CatalogCategory.values(),
             variable=self._category_var,
             command=self._on_filter_changed,
@@ -306,48 +343,52 @@ class DiscoverView(ctk.CTkFrame):
             unselected_color=PALETTE["bg_input"],
             unselected_hover_color=PALETTE["nav_hover"],
             text_color=PALETTE["text_primary"],
-            height=36,
+            height=34,
         )
-        self._category_seg.grid(row=0, column=0, padx=(12, 8), pady=12)
+        self._category_seg.pack(side="left")
+
+        search_row = ctk.CTkFrame(toolbar, fg_color="transparent")
+        search_row.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12))
+        search_row.grid_columnconfigure(0, weight=1)
 
         self._search_var = ctk.StringVar(value="")
         self._search_entry = ctk.CTkEntry(
-            toolbar,
+            search_row,
             textvariable=self._search_var,
-            placeholder_text="Search anime title (press Enter)...",
+            placeholder_text="Search anime or manga title (Enter)...",
             height=36,
             fg_color=PALETTE["bg_input"],
             border_color=PALETTE["border"],
         )
-        self._search_entry.grid(row=0, column=1, sticky="ew", padx=6, pady=12)
+        self._search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         self._search_entry.bind("<Return>", lambda _event: self._start_new_query())
 
         self._sort_var = ctk.StringVar(value=CatalogSort.TRENDING.value)
         self._sort_menu = ctk.CTkOptionMenu(
-            toolbar,
+            search_row,
             values=CatalogSort.values(),
             variable=self._sort_var,
             command=self._on_filter_changed,
             height=36,
-            width=145,
+            width=140,
             fg_color=PALETTE["bg_input"],
             button_color=PALETTE["accent"],
             button_hover_color=PALETTE["accent_hover"],
             text_color=PALETTE["text_primary"],
         )
-        self._sort_menu.grid(row=0, column=2, padx=6, pady=12)
+        self._sort_menu.grid(row=0, column=1, padx=(0, 8))
 
         ctk.CTkButton(
-            toolbar,
+            search_row,
             text="Search",
             command=self._start_new_query,
             fg_color=PALETTE["accent"],
             hover_color=PALETTE["accent_hover"],
             height=36,
-            width=88,
+            width=84,
             corner_radius=10,
             font=ctk.CTkFont(size=12, weight="bold"),
-        ).grid(row=0, column=3, padx=(6, 12), pady=12)
+        ).grid(row=0, column=2)
 
         # Scrollable catalog area
         self._scroll_area = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
@@ -442,6 +483,7 @@ class DiscoverView(ctk.CTkFrame):
         self._update_pager()
         self._render_content()
 
+        media_type = MediaType(self._media_type_var.get())
         category = CatalogCategory(self._category_var.get())
         sort_by = CatalogSort(self._sort_var.get())
         query = self._search_var.get()
@@ -450,6 +492,7 @@ class DiscoverView(ctk.CTkFrame):
         def worker() -> None:
             try:
                 items, has_next = self._client.fetch_anime(
+                    media_type=media_type,
                     category=category,
                     search_query=query,
                     sort_by=sort_by,
@@ -500,19 +543,19 @@ class DiscoverView(ctk.CTkFrame):
         if cols != self._current_cols and self._items and not self._is_loading:
             self._render_content()
 
-    def _library_status_index(self) -> dict[str, tuple[int, AnimeStatus]]:
-        """Map lowercase titles in the user's library to `(id, status)`."""
+    def _library_status_index(self) -> dict[tuple[MediaType, str], tuple[int, AnimeStatus]]:
+        """Map `(media_type, lowercase_title)` in the user's library to `(id, status)`."""
         entries = self._service.list_anime()
         return {
-            entry.title.strip().lower(): (int(entry.id), entry.status)
+            (entry.media_type, entry.title.strip().lower()): (int(entry.id), entry.status)
             for entry in entries
             if entry.id is not None
         }
 
     def _handle_quick_add(self, item: CatalogItem, target_status: AnimeStatus) -> None:
-        """Add the selected catalog anime (or update its status) and cache its cover locally."""
+        """Add the selected catalog anime/manga (or update its status) and cache its cover."""
         existing_map = self._library_status_index()
-        existing = existing_map.get(item.title.strip().lower())
+        existing = existing_map.get((item.media_type, item.title.strip().lower()))
 
         if existing is not None:
             anime_id, _current_status = existing
@@ -524,6 +567,7 @@ class DiscoverView(ctk.CTkFrame):
                 self._service.update_anime(
                     anime_id,
                     title=entry.title,
+                    media_type=entry.media_type,
                     genre=entry.genre,
                     release_year=entry.release_year,
                     total_episodes=entry.total_episodes,
@@ -538,6 +582,7 @@ class DiscoverView(ctk.CTkFrame):
             watched = item.total_episodes if (target_status == AnimeStatus.COMPLETED and item.total_episodes) else 0
             created = self._service.add_anime(
                 title=item.title,
+                media_type=item.media_type,
                 genre=item.genres_text,
                 release_year=item.release_year,
                 total_episodes=item.total_episodes,
@@ -564,7 +609,7 @@ class DiscoverView(ctk.CTkFrame):
         for item in self._items:
             card = self._catalog_cards.get(item.external_id)
             if card is not None and card.winfo_exists():
-                existing = status_index.get(item.title.strip().lower())
+                existing = status_index.get((item.media_type, item.title.strip().lower()))
                 card.update_existing_status(existing[1] if existing is not None else None)
 
     def _download_and_attach_cover(self, anime_id: int, item: CatalogItem) -> None:
@@ -639,7 +684,7 @@ class DiscoverView(ctk.CTkFrame):
         for idx, item in enumerate(self._items):
             row = idx // cols
             col = idx % cols
-            existing = status_index.get(item.title.strip().lower())
+            existing = status_index.get((item.media_type, item.title.strip().lower()))
             existing_status = existing[1] if existing is not None else None
 
             card = CatalogCard(

@@ -11,6 +11,7 @@ from anitrack.models import (
     Anime,
     AnimeStatus,
     DashboardSummary,
+    MediaType,
     SortOption,
     StatisticsSummary,
     validate_anime_data,
@@ -56,6 +57,7 @@ class AnimeService:
         self,
         *,
         title: str,
+        media_type: MediaType | str = MediaType.ANIME,
         genre: str = "",
         release_year: str | int | None = None,
         total_episodes: str | int | None = None,
@@ -66,9 +68,10 @@ class AnimeService:
         notes: str = "",
         is_favorite: bool = False,
     ) -> Anime:
-        """Validate input, enforce progress rules, and persist a new anime."""
+        """Validate input, enforce progress rules, and persist a new anime or manga."""
         anime = validate_anime_data(
             title=title,
+            media_type=media_type,
             genre=genre,
             release_year=release_year,
             total_episodes=total_episodes,
@@ -87,6 +90,7 @@ class AnimeService:
         anime_id: int,
         *,
         title: str,
+        media_type: MediaType | str = MediaType.ANIME,
         genre: str = "",
         release_year: str | int | None = None,
         total_episodes: str | int | None = None,
@@ -97,13 +101,14 @@ class AnimeService:
         notes: str = "",
         is_favorite: bool = False,
     ) -> Anime:
-        """Validate input, enforce progress rules, and update an existing anime."""
+        """Validate input, enforce progress rules, and update an existing anime or manga."""
         existing = self.db.get_anime(anime_id)
         if existing is None:
             raise LookupError(f"Anime with id={anime_id} was not found.")
 
         updated = validate_anime_data(
             title=title,
+            media_type=media_type,
             genre=genre,
             release_year=release_year,
             total_episodes=total_episodes,
@@ -131,14 +136,16 @@ class AnimeService:
         self,
         *,
         search_query: str = "",
+        media_type: Optional[MediaType] = None,
         status: Optional[AnimeStatus] = None,
         genre: str = "",
         favorites_only: bool = False,
         sort_by: SortOption = SortOption.RECENTLY_UPDATED,
     ) -> list[Anime]:
-        """Return filtered and sorted anime entries."""
+        """Return filtered and sorted anime/manga entries."""
         return self.db.list_anime(
             search_query=search_query,
+            media_type=media_type,
             status=status,
             genre=genre,
             favorites_only=favorites_only,
@@ -190,17 +197,27 @@ class AnimeService:
         """Compute counts and recently updated entries for the Dashboard view."""
         entries = self.db.list_anime(sort_by=SortOption.RECENTLY_UPDATED)
         counts = Counter(entry.status for entry in entries)
-        total_episodes = sum(entry.watched_episodes for entry in entries)
+        anime_count = sum(1 for entry in entries if entry.media_type == MediaType.ANIME)
+        manga_count = sum(1 for entry in entries if entry.media_type == MediaType.MANGA)
+        total_episodes = sum(
+            entry.watched_episodes for entry in entries if entry.media_type == MediaType.ANIME
+        )
+        total_chapters = sum(
+            entry.watched_episodes for entry in entries if entry.media_type == MediaType.MANGA
+        )
         favorites_count = sum(1 for entry in entries if entry.is_favorite)
 
         return DashboardSummary(
             total_anime=len(entries),
+            anime_count=anime_count,
+            manga_count=manga_count,
             watching_count=counts[AnimeStatus.WATCHING],
             completed_count=counts[AnimeStatus.COMPLETED],
             planned_count=counts[AnimeStatus.PLANNED],
             on_hold_count=counts[AnimeStatus.ON_HOLD],
             dropped_count=counts[AnimeStatus.DROPPED],
             total_episodes_watched=total_episodes,
+            total_chapters_read=total_chapters,
             favorites_count=favorites_count,
             recently_updated=entries[:recent_limit],
         )
@@ -209,7 +226,14 @@ class AnimeService:
         """Compute aggregate statistics for the Statistics view."""
         entries = self.db.list_anime()
         total_anime = len(entries)
-        total_episodes = sum(entry.watched_episodes for entry in entries)
+        anime_count = sum(1 for entry in entries if entry.media_type == MediaType.ANIME)
+        manga_count = sum(1 for entry in entries if entry.media_type == MediaType.MANGA)
+        total_episodes = sum(
+            entry.watched_episodes for entry in entries if entry.media_type == MediaType.ANIME
+        )
+        total_chapters = sum(
+            entry.watched_episodes for entry in entries if entry.media_type == MediaType.MANGA
+        )
 
         ratings = [entry.personal_rating for entry in entries if entry.personal_rating is not None]
         avg_rating = round(sum(ratings) / len(ratings), 2) if ratings else None
@@ -239,7 +263,10 @@ class AnimeService:
 
         return StatisticsSummary(
             total_anime=total_anime,
+            anime_count=anime_count,
+            manga_count=manga_count,
             total_episodes_watched=total_episodes,
+            total_chapters_read=total_chapters,
             average_rating=avg_rating,
             rated_count=len(ratings),
             favorites_count=favorites_count,

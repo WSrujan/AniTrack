@@ -12,7 +12,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from anitrack.database import AnimeDatabase  # noqa: E402
-from anitrack.models import AnimeStatus, ValidationError  # noqa: E402
+from anitrack.models import AnimeStatus, MediaType, ValidationError  # noqa: E402
 from anitrack.service import AnimeService  # noqa: E402
 
 
@@ -179,6 +179,38 @@ class TestAnimeService(unittest.TestCase):
         top_two = dict(stats.favorite_genres[:2])
         self.assertEqual(top_two["Action"], 2)
         self.assertEqual(top_two["Fantasy"], 2)
+
+    def test_manga_chapters_and_separate_totals_in_summaries(self) -> None:
+        self.service.add_anime(
+            title="Vinland Saga",
+            media_type=MediaType.ANIME,
+            total_episodes=24,
+            watched_episodes=10,
+            status=AnimeStatus.WATCHING,
+        )
+        manga = self.service.add_anime(
+            title="Vinland Saga",
+            media_type=MediaType.MANGA,
+            total_episodes=220,
+            watched_episodes=219,
+            status=AnimeStatus.WATCHING,
+        )
+        assert manga.id is not None
+        completed_manga = self.service.change_episode_progress(manga.id, 1)
+        self.assertEqual(completed_manga.status, AnimeStatus.COMPLETED)
+        self.assertEqual(completed_manga.episodes_display, "220 / 220 ch")
+
+        dash = self.service.get_dashboard_summary()
+        self.assertEqual(dash.anime_count, 1)
+        self.assertEqual(dash.manga_count, 1)
+        self.assertEqual(dash.total_episodes_watched, 10)
+        self.assertEqual(dash.total_chapters_read, 220)
+
+        stats = self.service.get_statistics_summary()
+        self.assertEqual(stats.anime_count, 1)
+        self.assertEqual(stats.manga_count, 1)
+        self.assertEqual(stats.total_episodes_watched, 10)
+        self.assertEqual(stats.total_chapters_read, 220)
 
 
 if __name__ == "__main__":

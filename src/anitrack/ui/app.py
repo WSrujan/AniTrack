@@ -31,7 +31,7 @@ class AniTrackApp(ctk.CTk):
 
         ctk.set_appearance_mode("Dark")
 
-        self.title(f"{__app_name__} — Personal Anime Library")
+        self.title(f"{__app_name__} — Anime & Manga Library")
         self.geometry("1240x780")
         self.minsize(920, 620)
 
@@ -85,7 +85,7 @@ class AniTrackApp(ctk.CTk):
 
         ctk.CTkLabel(
             brand_text,
-            text="Anime Tracker",
+            text="Anime & Manga",
             font=ctk.CTkFont(size=11),
             text_color=PALETTE["accent_text"],
             anchor="w",
@@ -95,7 +95,7 @@ class AniTrackApp(ctk.CTk):
         self._nav_buttons: dict[str, ctk.CTkButton] = {}
         nav_items = [
             ("dashboard", "  Dashboard"),
-            ("library", "  Anime Library"),
+            ("library", "  Library"),
             ("discover", "  Discover"),
             ("statistics", "  Statistics"),
         ]
@@ -115,7 +115,7 @@ class AniTrackApp(ctk.CTk):
         # Quick add button
         ctk.CTkButton(
             self._sidebar,
-            text="+ Add Anime",
+            text="+ Add Entry",
             height=40,
             corner_radius=10,
             fg_color=PALETTE["accent"],

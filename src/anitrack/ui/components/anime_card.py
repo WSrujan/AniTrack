@@ -6,7 +6,7 @@ from typing import Callable, Optional
 
 import customtkinter as ctk
 
-from anitrack.models import Anime
+from anitrack.models import Anime, MediaType
 from anitrack.ui.theme import PALETTE, STATUS_COLORS, load_cover_ctk_image
 
 
@@ -79,9 +79,19 @@ class AnimeCard(ctk.CTkFrame):
         )
         self._fav_btn.grid(row=0, column=1, sticky="ne", padx=(4, 0))
 
-        # Status badge + Ongoing badge + Year/Rating row
+        # Type badge + Status badge + Ongoing badge + Year/Rating row
         meta_row = ctk.CTkFrame(self, fg_color="transparent")
         meta_row.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=(2, 4))
+
+        self._type_badge = ctk.CTkLabel(
+            meta_row,
+            text="Anime",
+            corner_radius=6,
+            padx=6,
+            pady=2,
+            font=ctk.CTkFont(size=10, weight="bold"),
+        )
+        self._type_badge.pack(side="left", padx=(0, 5))
 
         self._status_badge = ctk.CTkLabel(
             meta_row,
@@ -266,12 +276,22 @@ class AnimeCard(ctk.CTkFrame):
         status_color = STATUS_COLORS[anime.status]
         self._status_badge.configure(text=anime.status.value, fg_color=status_color)
 
+        if anime.media_type == MediaType.MANGA:
+            self._type_badge.configure(
+                text="Manga",
+                fg_color=("#CCFBF1", "#134E4A"),
+                text_color=("#0F766E", "#5EEAD4"),
+            )
+        else:
+            self._type_badge.configure(
+                text="Anime",
+                fg_color=PALETTE["accent_soft"],
+                text_color=PALETTE["accent_text"],
+            )
+
         # Keep meta row compact so it never forces column 1 wider than the card
         self._meta_label.pack_forget()
-        if anime.is_ongoing:
-            self._ongoing_badge.pack(side="left", padx=(5, 0))
-        else:
-            self._ongoing_badge.pack_forget()
+        self._ongoing_badge.pack_forget()
 
         meta_parts: list[str] = []
         if anime.release_year is not None:

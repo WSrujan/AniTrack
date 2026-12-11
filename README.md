@@ -1,35 +1,35 @@
 # AniTrack
 
-A modern, offline-first Windows desktop application for personal anime tracking and library management, built with **Python**, **CustomTkinter**, and **SQLite**.
+A modern, offline-first Windows desktop application for personal **anime and manga** tracking and library management, built with **Python**, **CustomTkinter**, and **SQLite**.
 
 ---
 
 ## Features
 
 ### Dashboard
-- **Library Overview**: Total anime count, cumulative episodes watched, and starred favorites.
+- **Library Overview**: Total library count (`Anime` and `Manga`), episodes watched & chapters read, and starred favorites.
 - **Status Summary Cards**: Live counts for **Watching**, **Completed**, **Planned**, **On Hold**, and **Dropped** (clickable to jump straight to the filtered Library view).
-- **Recently Updated**: Quick-access cards for your most recently modified series with inline `+1` / `−1` episode controls.
+- **Recently Updated**: Quick-access cards for your most recently modified titles with inline `+1` / `−1` progress controls.
 
-### Anime Library
-- **Full CRUD Management**: Add, edit, and delete anime with confirmation dialogs before removal.
-- **Rich Metadata**: Store title, genres, release year, total & watched episodes, watching status, personal rating (`0.0–10.0`), local cover image, favorite flag, and personal notes.
-- **Smart Episode Progress**:
-  - Increase (`+1`) or decrease (`−1`) episode progress directly from cards.
-  - Automatically marks an anime as **Completed** when all known episodes have been watched.
-  - Supports **ongoing anime** with an unknown total episode count (`? eps`).
-- **Search, Filter & Sort**: Search by title, genre, or notes; filter by watching status, genre, or favorites; sort by recently updated, title, rating, progress %, or release year.
+### Library (Anime & Manga)
+- **Full CRUD Management**: Add, edit, and delete anime or manga entries with confirmation dialogs before removal.
+- **Rich Metadata**: Store media type (`Anime` / `Manga`), title, genres, release year, total & completed episodes/chapters, status, personal rating (`0.0–10.0`), local cover image, favorite flag, and personal notes.
+- **Smart Progress Tracking**:
+  - Increase (`+1`) or decrease (`−1`) episodes or chapters directly from cards.
+  - Automatically marks entries as **Completed** when all known episodes/chapters are finished.
+  - Supports **ongoing** anime & manga with unknown totals (`? eps` / `? ch`).
+- **Search, Filter & Sort**: Filter by media type (`All Types`, `Anime`, `Manga`), status, genre, or favorites; search by title, genre, or notes; sort by recently updated, title, rating, progress %, or release year.
 - **Graceful Cover Handling**: Automatically generates clean offline placeholder artwork if a cover image is missing or unreadable.
 
 ### Statistics
-- **Watch Totals & Ratings**: Total episodes watched and average personal rating across rated titles.
+- **Progress & Ratings**: Episodes watched, chapters read, and average personal rating across rated titles.
 - **Status Breakdown**: Visual progress bars and percentages for every watching status.
 - **Favorite Genres**: Top genres ranked by library representation.
 
-### Discover (Airing & Released Anime)
-- **Currently Airing & Released Catalog**: Browse live currently airing (`RELEASING`) and finished/released (`FINISHED`) anime via AniList's public GraphQL API (no API key required).
+### Discover (Airing Anime, Publishing Manga & Released Titles)
+- **Live Catalog**: Switch between **Anime** and **Manga** and browse **Airing / Publishing** or **Released** titles via AniList's public GraphQL API (no API key required).
 - **Search & Sort**: Search by title and sort by Trending, Most Popular, Highest Rated, or Newest.
-- **One-Click Add**: Add any discovered anime straight to **Watching**, **Watched** (Completed), or **Next to Watch** (Planned), automatically caching its cover art locally for offline use.
+- **One-Click Add**: Add anime straight to **Watching / Watched / Next to Watch** and manga straight to **Reading / Read / Next to Read**, automatically caching cover art locally for offline use.
 
 ### User Interface
 - **Dark & Light Themes**: Sleek dark mode with purple accents by default, plus an instant light mode toggle in the sidebar.

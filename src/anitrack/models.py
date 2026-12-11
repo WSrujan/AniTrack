@@ -7,6 +7,18 @@ from enum import Enum
 from typing import Optional
 
 
+class MediaType(str, Enum):
+    """Supported library entry types."""
+
+    ANIME = "Anime"
+    MANGA = "Manga"
+
+    @classmethod
+    def values(cls) -> list[str]:
+        """Return display names of all media types."""
+        return [item.value for item in cls]
+
+
 class AnimeStatus(str, Enum):
     """Supported watching statuses for an anime entry."""
 
@@ -43,12 +55,13 @@ class ValidationError(ValueError):
 
 @dataclass
 class Anime:
-    """Represents a single anime entry in the user's library."""
+    """Represents a single anime or manga entry in the user's library."""
 
     title: str
+    media_type: MediaType = MediaType.ANIME
     genre: str = ""
     release_year: Optional[int] = None
-    total_episodes: Optional[int] = None  # None indicates an ongoing / unknown episode count
+    total_episodes: Optional[int] = None  # None indicates an ongoing / unknown episode or chapter count
     watched_episodes: int = 0
     status: AnimeStatus = AnimeStatus.PLANNED
     personal_rating: Optional[float] = None
@@ -60,28 +73,38 @@ class Anime:
     updated_at: str = ""
 
     @property
+    def is_manga(self) -> bool:
+        """Return True if this entry is a manga rather than an anime."""
+        return self.media_type == MediaType.MANGA
+
+    @property
+    def unit_label(self) -> str:
+        """Return progress unit abbreviation ('ch' for manga, 'eps' for anime)."""
+        return "ch" if self.media_type == MediaType.MANGA else "eps"
+
+    @property
     def is_ongoing(self) -> bool:
-        """Return True if the anime has an unknown total episode count."""
+        """Return True if the entry has an unknown total episode/chapter count."""
         return self.total_episodes is None
 
     @property
     def progress_ratio(self) -> Optional[float]:
-        """Return watched progress as a float in [0.0, 1.0], or None if ongoing."""
+        """Return watched/read progress as a float in [0.0, 1.0], or None if ongoing."""
         if self.total_episodes is None or self.total_episodes <= 0:
             return None
         return min(1.0, max(0.0, self.watched_episodes / self.total_episodes))
 
     @property
     def progress_percent(self) -> Optional[int]:
-        """Return integer percentage [0, 100] when total episodes are known."""
+        """Return integer percentage [0, 100] when total episodes/chapters are known."""
         ratio = self.progress_ratio
         return None if ratio is None else round(ratio * 100)
 
     @property
     def episodes_display(self) -> str:
-        """Return a human-readable episode progress string."""
+        """Return a human-readable episode/chapter progress string."""
         total_label = "?" if self.total_episodes is None else str(self.total_episodes)
-        return f"{self.watched_episodes} / {total_label} eps"
+        return f"{self.watched_episodes} / {total_label} {self.unit_label}"
 
     @property
     def genres_list(self) -> list[str]:
@@ -94,12 +117,15 @@ class DashboardSummary:
     """Aggregated counts and recent entries displayed on the Dashboard."""
 
     total_anime: int
+    anime_count: int
+    manga_count: int
     watching_count: int
     completed_count: int
     planned_count: int
     on_hold_count: int
     dropped_count: int
     total_episodes_watched: int
+    total_chapters_read: int
     favorites_count: int
     recently_updated: list[Anime]
 
@@ -109,7 +135,10 @@ class StatisticsSummary:
     """Aggregated analytics displayed on the Statistics view."""
 
     total_anime: int
+    anime_count: int
+    manga_count: int
     total_episodes_watched: int
+    total_chapters_read: int
     average_rating: Optional[float]
     rated_count: int
     favorites_count: int
@@ -189,6 +218,7 @@ def parse_optional_float(raw_value: str | float | int | None, field_name: str) -
 def validate_anime_data(
     *,
     title: str,
+    media_type: MediaType | str = MediaType.ANIME,
     genre: str = "",
     release_year: str | int | None = None,
     total_episodes: str | int | None = None,
@@ -199,7 +229,17 @@ def validate_anime_data(
     notes: str = "",
     is_favorite: bool = False,
 ) -> Anime:
-    """Validate and normalize raw user input into a clean Anime instance."""
+    """Validate and normalize raw user input into a clean Anime/Manga instance."""
+    if isinstance(media_type, MediaType):
+        parsed_media_type = media_type
+    else:
+        try:
+            parsed_media_type = MediaType(media_type.strip())
+        except ValueError as exc:
+            raise ValidationError(f"Invalid media type: {media_type}") from exc
+
+    unit_name = "chapters" if parsed_media_type == MediaType.MANGA else "episodes"
+
     clean_title = " ".join(sanitize_text(title).strip().split())
     if not clean_title:
         raise ValidationError("Title is required.")
@@ -214,18 +254,18 @@ def validate_anime_data(
     if parsed_year is not None and not (MIN_YEAR <= parsed_year <= MAX_YEAR):
         raise ValidationError(f"Release year must be between {MIN_YEAR} and {MAX_YEAR}.")
 
-    parsed_total = parse_optional_int(total_episodes, "Total episodes")
+    parsed_total = parse_optional_int(total_episodes, f"Total {unit_name}")
     if parsed_total is not None and not (1 <= parsed_total <= MAX_EPISODES):
-        raise ValidationError(f"Total episodes must be between 1 and {MAX_EPISODES}.")
+        raise ValidationError(f"Total {unit_name} must be between 1 and {MAX_EPISODES}.")
 
-    parsed_watched = parse_optional_int(watched_episodes, "Watched episodes")
+    parsed_watched = parse_optional_int(watched_episodes, f"Watched/Read {unit_name}")
     if parsed_watched is None:
         parsed_watched = 0
     if not (0 <= parsed_watched <= MAX_EPISODES):
-        raise ValidationError(f"Watched episodes must be between 0 and {MAX_EPISODES}.")
+        raise ValidationError(f"Progress must be between 0 and {MAX_EPISODES} {unit_name}.")
 
     if parsed_total is not None and parsed_watched > parsed_total:
-        raise ValidationError("Watched episodes cannot exceed total episodes.")
+        raise ValidationError(f"Completed {unit_name} cannot exceed total {unit_name}.")
 
     if isinstance(status, AnimeStatus):
         parsed_status = status
@@ -253,6 +293,7 @@ def validate_anime_data(
 
     return Anime(
         title=clean_title,
+        media_type=parsed_media_type,
         genre=clean_genre,
         release_year=parsed_year,
         total_episodes=parsed_total,
