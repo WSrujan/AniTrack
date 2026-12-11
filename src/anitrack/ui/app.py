@@ -1,0 +1,286 @@
+"""Main application window, sidebar navigation, and controller logic for AniTrack."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from tkinter import messagebox
+from typing import Any
+
+import customtkinter as ctk
+
+from anitrack import __app_name__, __version__
+from anitrack.models import Anime, AnimeStatus
+from anitrack.sample_data import seed_sample_data
+from anitrack.service import AnimeService
+from anitrack.ui.components.dialogs import AnimeFormDialog, ConfirmDeleteDialog
+from anitrack.ui.theme import PALETTE, clear_cover_cache
+from anitrack.ui.views.dashboard_view import DashboardView
+from anitrack.ui.views.library_view import LibraryView
+from anitrack.ui.views.statistics_view import StatisticsView
+
+
+class AniTrackApp(ctk.CTk):
+    """Top-level CustomTkinter window hosting sidebar navigation and app views."""
+
+    def __init__(self, service: AnimeService, covers_dir: Path) -> None:
+        super().__init__(fg_color=PALETTE["bg_window"])
+        self._service = service
+        self._covers_dir = covers_dir
+        self._active_view_name = "dashboard"
+
+        ctk.set_appearance_mode("Dark")
+
+        self.title(f"{__app_name__} — Personal Anime Library")
+        self.geometry("1240x780")
+        self.minsize(920, 620)
+
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        self._build_sidebar()
+        self._build_main_views()
+        self._switch_view("dashboard")
+
+    def _build_sidebar(self) -> None:
+        self._sidebar = ctk.CTkFrame(
+            self,
+            width=226,
+            fg_color=PALETTE["bg_sidebar"],
+            border_color=PALETTE["border"],
+            border_width=1,
+            corner_radius=0,
+        )
+        self._sidebar.grid(row=0, column=0, sticky="nsew")
+        self._sidebar.grid_propagate(False)
+        self._sidebar.grid_rowconfigure(5, weight=1)
+        self._sidebar.grid_columnconfigure(0, weight=1)
+
+        # Brand block
+        brand = ctk.CTkFrame(self._sidebar, fg_color="transparent")
+        brand.grid(row=0, column=0, sticky="ew", padx=18, pady=(22, 18))
+
+        badge = ctk.CTkLabel(
+            brand,
+            text="✦",
+            width=36,
+            height=36,
+            corner_radius=10,
+            fg_color=PALETTE["accent"],
+            text_color="#FFFFFF",
+            font=ctk.CTkFont(size=18, weight="bold"),
+        )
+        badge.pack(side="left", padx=(0, 10))
+
+        brand_text = ctk.CTkFrame(brand, fg_color="transparent")
+        brand_text.pack(side="left", fill="x")
+
+        ctk.CTkLabel(
+            brand_text,
+            text=__app_name__,
+            font=ctk.CTkFont(size=20, weight="bold"),
+            text_color=PALETTE["text_primary"],
+            anchor="w",
+        ).pack(anchor="w")
+
+        ctk.CTkLabel(
+            brand_text,
+            text="Anime Tracker",
+            font=ctk.CTkFont(size=11),
+            text_color=PALETTE["accent_text"],
+            anchor="w",
+        ).pack(anchor="w")
+
+        # Navigation buttons
+        self._nav_buttons: dict[str, ctk.CTkButton] = {}
+        nav_items = [
+            ("dashboard", "  Dashboard"),
+            ("library", "  Anime Library"),
+            ("statistics", "  Statistics"),
+        ]
+        for idx, (key, label) in enumerate(nav_items, start=1):
+            btn = ctk.CTkButton(
+                self._sidebar,
+                text=label,
+                height=40,
+                corner_radius=10,
+                anchor="w",
+                font=ctk.CTkFont(size=14, weight="bold"),
+                command=lambda target=key: self._switch_view(target),
+            )
+            btn.grid(row=idx, column=0, sticky="ew", padx=14, pady=4)
+            self._nav_buttons[key] = btn
+
+        # Quick add button
+        ctk.CTkButton(
+            self._sidebar,
+            text="+ Add Anime",
+            height=40,
+            corner_radius=10,
+            fg_color=PALETTE["accent"],
+            hover_color=PALETTE["accent_hover"],
+            font=ctk.CTkFont(size=14, weight="bold"),
+            command=self._open_add_dialog,
+        ).grid(row=4, column=0, sticky="ew", padx=14, pady=(16, 8))
+
+        # Sidebar footer: Theme switch + version info
+        footer = ctk.CTkFrame(
+            self._sidebar,
+            fg_color=PALETTE["bg_card"],
+            border_color=PALETTE["border"],
+            border_width=1,
+            corner_radius=12,
+        )
+        footer.grid(row=6, column=0, sticky="ew", padx=14, pady=16)
+        footer.grid_columnconfigure(0, weight=1)
+
+        self._dark_mode_var = ctk.BooleanVar(value=True)
+        self._theme_switch = ctk.CTkSwitch(
+            footer,
+            text="Dark Theme",
+            variable=self._dark_mode_var,
+            command=self._toggle_theme,
+            progress_color=PALETTE["accent"],
+            button_color=PALETTE["text_primary"],
+            text_color=PALETTE["text_primary"],
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        self._theme_switch.grid(row=0, column=0, sticky="w", padx=12, pady=(10, 4))
+
+        ctk.CTkLabel(
+            footer,
+            text=f"v{__version__} • Local SQLite",
+            font=ctk.CTkFont(size=11),
+            text_color=PALETTE["text_muted"],
+            anchor="w",
+        ).grid(row=1, column=0, sticky="w", padx=12, pady=(0, 10))
+
+    def _build_main_views(self) -> None:
+        self._content_frame = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        self._content_frame.grid(row=0, column=1, sticky="nsew")
+        self._content_frame.grid_rowconfigure(0, weight=1)
+        self._content_frame.grid_columnconfigure(0, weight=1)
+
+        self._dashboard_view = DashboardView(
+            self._content_frame,
+            service=self._service,
+            on_add_anime=self._open_add_dialog,
+            on_edit_anime=self._open_edit_dialog,
+            on_delete_anime=self._open_delete_dialog,
+            on_increment_episode=self._handle_increment_episode,
+            on_toggle_favorite=self._handle_toggle_favorite,
+            on_open_status=self._open_library_with_status,
+            on_load_sample_data=self._handle_load_sample_data,
+        )
+        self._library_view = LibraryView(
+            self._content_frame,
+            service=self._service,
+            on_add_anime=self._open_add_dialog,
+            on_edit_anime=self._open_edit_dialog,
+            on_delete_anime=self._open_delete_dialog,
+            on_increment_episode=self._handle_increment_episode,
+            on_toggle_favorite=self._handle_toggle_favorite,
+            on_load_sample_data=self._handle_load_sample_data,
+        )
+        self._statistics_view = StatisticsView(
+            self._content_frame,
+            service=self._service,
+        )
+
+        self._views = {
+            "dashboard": self._dashboard_view,
+            "library": self._library_view,
+            "statistics": self._statistics_view,
+        }
+
+        for view in self._views.values():
+            view.grid(row=0, column=0, sticky="nsew")
+
+    def _switch_view(self, view_name: str) -> None:
+        self._active_view_name = view_name
+        target_view = self._views[view_name]
+        target_view.refresh()
+        target_view.tkraise()
+
+        for key, btn in self._nav_buttons.items():
+            if key == view_name:
+                btn.configure(
+                    fg_color=PALETTE["nav_active"],
+                    hover_color=PALETTE["accent_hover"],
+                    text_color="#FFFFFF",
+                )
+            else:
+                btn.configure(
+                    fg_color="transparent",
+                    hover_color=PALETTE["nav_hover"],
+                    text_color=PALETTE["text_secondary"],
+                )
+
+    def _toggle_theme(self) -> None:
+        is_dark = self._dark_mode_var.get()
+        ctk.set_appearance_mode("Dark" if is_dark else "Light")
+        self._theme_switch.configure(text="Dark Theme" if is_dark else "Light Theme")
+
+    def _refresh_all_views(self) -> None:
+        self._dashboard_view.refresh()
+        self._library_view.refresh()
+        self._statistics_view.refresh()
+
+    def _open_library_with_status(self, status: AnimeStatus) -> None:
+        self._library_view.set_status_filter(status)
+        self._switch_view("library")
+
+    def _open_add_dialog(self) -> None:
+        def submit(payload: dict[str, Any]) -> None:
+            self._service.add_anime(**payload)
+            clear_cover_cache()
+            self._refresh_all_views()
+
+        AnimeFormDialog(self, on_submit=submit)
+
+    def _open_edit_dialog(self, anime: Anime) -> None:
+        if anime.id is None:
+            return
+        anime_id = anime.id
+
+        def submit(payload: dict[str, Any]) -> None:
+            self._service.update_anime(anime_id, **payload)
+            clear_cover_cache()
+            self._refresh_all_views()
+
+        AnimeFormDialog(self, on_submit=submit, anime=anime)
+
+    def _open_delete_dialog(self, anime: Anime) -> None:
+        if anime.id is None:
+            return
+        anime_id = anime.id
+
+        def confirm() -> None:
+            try:
+                self._service.delete_anime(anime_id)
+                self._refresh_all_views()
+            except Exception as exc:  # pragma: no cover - defensive UI guard
+                messagebox.showerror("Delete Error", f"Could not delete entry: {exc}", parent=self)
+
+        ConfirmDeleteDialog(self, anime_title=anime.title, on_confirm=confirm)
+
+    def _handle_increment_episode(self, anime_id: int, delta: int) -> None:
+        try:
+            self._service.change_episode_progress(anime_id, delta)
+            self._refresh_all_views()
+        except Exception as exc:  # pragma: no cover - defensive UI guard
+            messagebox.showerror("Update Error", f"Could not update progress: {exc}", parent=self)
+
+    def _handle_toggle_favorite(self, anime_id: int) -> None:
+        try:
+            self._service.toggle_favorite(anime_id)
+            self._refresh_all_views()
+        except Exception as exc:  # pragma: no cover - defensive UI guard
+            messagebox.showerror("Update Error", f"Could not update favorite: {exc}", parent=self)
+
+    def _handle_load_sample_data(self) -> None:
+        try:
+            seed_sample_data(self._service, self._covers_dir, only_if_empty=True)
+            clear_cover_cache()
+            self._refresh_all_views()
+        except Exception as exc:  # pragma: no cover - defensive UI guard
+            messagebox.showerror("Sample Data Error", f"Could not load sample data: {exc}", parent=self)

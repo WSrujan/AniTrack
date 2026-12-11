@@ -1,0 +1,253 @@
+"""SQLite persistence layer for AniTrack using parameterized queries."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator, Optional
+
+from anitrack.models import Anime, AnimeStatus, SortOption
+
+
+def utc_now_iso() -> str:
+    """Return the current UTC timestamp in ISO-8601 format with microsecond precision."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+# Whitelisted ORDER BY expressions keyed by SortOption so no dynamic SQL is built from user text.
+_SORT_CLAUSES: dict[SortOption, str] = {
+    SortOption.RECENTLY_UPDATED: "updated_at DESC, id DESC",
+    SortOption.TITLE_ASC: "LOWER(title) ASC, id ASC",
+    SortOption.RATING_DESC: "CASE WHEN personal_rating IS NULL THEN 1 ELSE 0 END, personal_rating DESC, LOWER(title) ASC",
+    SortOption.PROGRESS_DESC: (
+        "CASE WHEN total_episodes IS NULL OR total_episodes = 0 THEN -1.0 "
+        "ELSE CAST(watched_episodes AS REAL) / total_episodes END DESC, "
+        "watched_episodes DESC, LOWER(title) ASC"
+    ),
+    SortOption.YEAR_DESC: "CASE WHEN release_year IS NULL THEN 1 ELSE 0 END, release_year DESC, LOWER(title) ASC",
+}
+
+
+class AnimeDatabase:
+    """Encapsulates all SQLite schema setup and parameterized CRUD operations."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Yield a configured SQLite connection that commits or rolls back safely."""
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = ON;")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def initialize(self) -> None:
+        """Create required database tables and indexes if they do not exist."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS anime (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    genre TEXT NOT NULL DEFAULT '',
+                    release_year INTEGER,
+                    total_episodes INTEGER,
+                    watched_episodes INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'Planned',
+                    personal_rating REAL,
+                    cover_image TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    is_favorite INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_anime_status ON anime(status);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_anime_updated_at ON anime(updated_at DESC);"
+            )
+
+    @staticmethod
+    def _row_to_anime(row: sqlite3.Row) -> Anime:
+        """Convert a SQLite row mapping into an Anime dataclass."""
+        return Anime(
+            id=row["id"],
+            title=row["title"],
+            genre=row["genre"],
+            release_year=row["release_year"],
+            total_episodes=row["total_episodes"],
+            watched_episodes=row["watched_episodes"],
+            status=AnimeStatus(row["status"]),
+            personal_rating=row["personal_rating"],
+            cover_image=row["cover_image"],
+            notes=row["notes"],
+            is_favorite=bool(row["is_favorite"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+    def insert_anime(self, anime: Anime) -> Anime:
+        """Insert a new anime record and return it with its assigned id and timestamps."""
+        now = utc_now_iso()
+        created_at = anime.created_at or now
+        updated_at = anime.updated_at or now
+
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO anime (
+                    title, genre, release_year, total_episodes, watched_episodes,
+                    status, personal_rating, cover_image, notes, is_favorite,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    anime.title,
+                    anime.genre,
+                    anime.release_year,
+                    anime.total_episodes,
+                    anime.watched_episodes,
+                    anime.status.value,
+                    anime.personal_rating,
+                    anime.cover_image,
+                    anime.notes,
+                    int(anime.is_favorite),
+                    created_at,
+                    updated_at,
+                ),
+            )
+            new_id = cursor.lastrowid
+
+        created = self.get_anime(int(new_id))
+        if created is None:  # pragma: no cover - defensive guard
+            raise RuntimeError("Failed to load newly inserted anime record.")
+        return created
+
+    def get_anime(self, anime_id: int) -> Optional[Anime]:
+        """Fetch a single anime record by ID, or None if not found."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM anime WHERE id = ?;",
+                (anime_id,),
+            ).fetchone()
+        return None if row is None else self._row_to_anime(row)
+
+    def list_anime(
+        self,
+        *,
+        search_query: str = "",
+        status: Optional[AnimeStatus] = None,
+        genre: str = "",
+        favorites_only: bool = False,
+        sort_by: SortOption = SortOption.RECENTLY_UPDATED,
+    ) -> list[Anime]:
+        """Return anime matching optional filters, sorted by a whitelisted sort mode."""
+        clauses: list[str] = []
+        params: list[object] = []
+
+        clean_query = search_query.strip()
+        if clean_query:
+            pattern = f"%{clean_query}%"
+            clauses.append("(title LIKE ? OR genre LIKE ? OR notes LIKE ?)")
+            params.extend([pattern, pattern, pattern])
+
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+
+        clean_genre = genre.strip()
+        if clean_genre and clean_genre.lower() != "all":
+            clauses.append("LOWER(genre) LIKE ?")
+            params.append(f"%{clean_genre.lower()}%")
+
+        if favorites_only:
+            clauses.append("is_favorite = 1")
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        order_sql = _SORT_CLAUSES.get(sort_by, _SORT_CLAUSES[SortOption.RECENTLY_UPDATED])
+
+        query = f"SELECT * FROM anime {where_sql} ORDER BY {order_sql};"
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [self._row_to_anime(row) for row in rows]
+
+    def update_anime(self, anime: Anime) -> Anime:
+        """Persist updates to an existing anime record and refresh its updated_at timestamp."""
+        if anime.id is None:
+            raise ValueError("Cannot update an anime record without an id.")
+
+        updated_at = utc_now_iso()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE anime
+                SET title = ?,
+                    genre = ?,
+                    release_year = ?,
+                    total_episodes = ?,
+                    watched_episodes = ?,
+                    status = ?,
+                    personal_rating = ?,
+                    cover_image = ?,
+                    notes = ?,
+                    is_favorite = ?,
+                    updated_at = ?
+                WHERE id = ?;
+                """,
+                (
+                    anime.title,
+                    anime.genre,
+                    anime.release_year,
+                    anime.total_episodes,
+                    anime.watched_episodes,
+                    anime.status.value,
+                    anime.personal_rating,
+                    anime.cover_image,
+                    anime.notes,
+                    int(anime.is_favorite),
+                    updated_at,
+                    anime.id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Anime with id={anime.id} was not found.")
+
+        updated = self.get_anime(anime.id)
+        if updated is None:  # pragma: no cover - defensive guard
+            raise RuntimeError("Failed to reload updated anime record.")
+        return updated
+
+    def delete_anime(self, anime_id: int) -> bool:
+        """Delete an anime record by ID. Return True if a row was removed."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM anime WHERE id = ?;",
+                (anime_id,),
+            )
+            return cursor.rowcount > 0
+
+    def count_anime(self) -> int:
+        """Return total number of anime entries stored in the library."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS total FROM anime;").fetchone()
+        return int(row["total"]) if row is not None else 0
+
+    def clear_all(self) -> None:
+        """Remove all anime entries from the database."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM anime;")
