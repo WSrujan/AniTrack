@@ -109,7 +109,8 @@ query DiscoverMedia(
   $mediaType: MediaType,
   $status: MediaStatus,
   $sort: [MediaSort],
-  $search: String
+  $search: String,
+  $genres: [String]
 ) {
   Page(page: $page, perPage: $perPage) {
     pageInfo {
@@ -121,25 +122,90 @@ query DiscoverMedia(
       isAdult: false,
       status: $status,
       sort: $sort,
-      search: $search
+      search: $search,
+      genre_in: $genres
     ) {
       id
+      type
+      format
       title {
         english
         romaji
       }
       episodes
       chapters
+      season
       seasonYear
       startDate {
         year
       }
       averageScore
+      popularity
       genres
       status
+      studios(isMain: true) {
+        nodes {
+          name
+        }
+      }
+      staff(perPage: 2, sort: RELEVANCE) {
+        nodes {
+          name {
+            full
+          }
+        }
+      }
       description(asHtml: false)
       coverImage {
         large
+      }
+    }
+  }
+}
+"""
+
+_ANILIST_REC_QUERY = """
+query MediaRecommendations($search: String, $mediaType: MediaType) {
+  Media(search: $search, type: $mediaType, isAdult: false) {
+    id
+    recommendations(perPage: 6, sort: RATING_DESC) {
+      nodes {
+        mediaRecommendation {
+          id
+          type
+          format
+          title {
+            english
+            romaji
+          }
+          episodes
+          chapters
+          season
+          seasonYear
+          startDate {
+            year
+          }
+          averageScore
+          popularity
+          genres
+          status
+          studios(isMain: true) {
+            nodes {
+              name
+            }
+          }
+          staff(perPage: 2, sort: RELEVANCE) {
+            nodes {
+              name {
+                full
+              }
+            }
+          }
+          description(asHtml: false)
+          coverImage {
+            large
+          }
+        }
       }
     }
   }
@@ -223,6 +289,12 @@ class CatalogItem:
     synopsis: str
     media_type: MediaType = MediaType.ANIME
     sources: tuple[str, ...] = ("AniList",)
+    full_synopsis: str = ""
+    format_type: str = ""
+    season: str = ""
+    studios_or_authors: str = ""
+    popularity: Optional[int] = None
+    recommendation_reason: str = ""
 
     @property
     def unique_key(self) -> tuple[MediaType, str]:
@@ -276,8 +348,20 @@ def _extract_year(date_str: Optional[str]) -> Optional[int]:
         return None
 
 
+def _format_label(raw_format: Optional[str]) -> str:
+    if not raw_format:
+        return ""
+    cleaned = str(raw_format).replace("_", " ").strip()
+    if cleaned.upper() in {"TV", "OVA", "ONA", "SPECIAL"}:
+        return cleaned.upper()
+    return cleaned.title()
+
+
 def parse_anilist_media(item: dict[str, Any], *, media_type: MediaType = MediaType.ANIME) -> CatalogItem:
     """Convert one AniList GraphQL media object into a CatalogItem."""
+    raw_type = str(item.get("type") or "").upper()
+    resolved_type = MediaType.MANGA if raw_type == "MANGA" else (MediaType.ANIME if raw_type == "ANIME" else media_type)
+
     title_obj = item.get("title") or {}
     title = (title_obj.get("english") or title_obj.get("romaji") or "Untitled").strip()
 
@@ -286,16 +370,19 @@ def parse_anilist_media(item: dict[str, Any], *, media_type: MediaType = MediaTy
         start_date = item.get("startDate") or {}
         year = start_date.get("year")
 
+    raw_season = str(item.get("season") or "").strip().title()
+    season_label = f"{raw_season} {year}".strip() if raw_season and year else raw_season
+
     raw_score = item.get("averageScore")
     community_score = round(float(raw_score) / 10.0, 1) if raw_score is not None else None
 
     raw_status = str(item.get("status") or "").upper()
     if raw_status == "RELEASING":
-        release_status = "Publishing" if media_type == MediaType.MANGA else "Currently Airing"
+        release_status = "Publishing" if resolved_type == MediaType.MANGA else "Currently Airing"
     else:
         release_status = "Released"
 
-    raw_units = item.get("chapters") if media_type == MediaType.MANGA else item.get("episodes")
+    raw_units = item.get("chapters") if resolved_type == MediaType.MANGA else item.get("episodes")
     total_episodes = int(raw_units) if isinstance(raw_units, int) and raw_units > 0 else None
 
     cover_obj = item.get("coverImage") or {}
@@ -303,6 +390,23 @@ def parse_anilist_media(item: dict[str, Any], *, media_type: MediaType = MediaTy
     cover_url = raw_cover_url if is_safe_https_url(raw_cover_url) else ""
 
     genres = [str(g).strip() for g in (item.get("genres") or []) if str(g).strip()]
+
+    creators: list[str] = []
+    if resolved_type == MediaType.ANIME:
+        studio_nodes = ((item.get("studios") or {}).get("nodes") or [])
+        creators = [str(s.get("name", "")).strip() for s in studio_nodes if s and s.get("name")]
+    if not creators:
+        staff_nodes = ((item.get("staff") or {}).get("nodes") or [])
+        creators = [
+            str((s.get("name") or {}).get("full", "")).strip()
+            for s in staff_nodes
+            if s and (s.get("name") or {}).get("full")
+        ]
+
+    raw_desc = item.get("description")
+    short_syn = clean_synopsis(raw_desc, max_length=200)
+    full_syn = clean_synopsis(raw_desc, max_length=2500)
+    raw_pop = item.get("popularity")
 
     return CatalogItem(
         external_id=int(item["id"]),
@@ -313,9 +417,14 @@ def parse_anilist_media(item: dict[str, Any], *, media_type: MediaType = MediaTy
         release_status=release_status,
         community_score=community_score,
         cover_url=cover_url,
-        synopsis=clean_synopsis(item.get("description")),
-        media_type=media_type,
+        synopsis=short_syn,
+        media_type=resolved_type,
         sources=("AniList",),
+        full_synopsis=full_syn,
+        format_type=_format_label(item.get("format")),
+        season=season_label,
+        studios_or_authors=", ".join(creators[:3]),
+        popularity=int(raw_pop) if isinstance(raw_pop, int) else None,
     )
 
 
@@ -374,9 +483,12 @@ def parse_kitsu_media(
         release_status=release_status,
         community_score=community_score,
         cover_url=cover_url,
-        synopsis=clean_synopsis(attrs.get("synopsis")),
+        synopsis=clean_synopsis(attrs.get("synopsis"), max_length=200),
         media_type=media_type,
         sources=("Kitsu",),
+        full_synopsis=clean_synopsis(attrs.get("synopsis"), max_length=2500),
+        format_type=_format_label(attrs.get("subtype")),
+        popularity=int(attrs["userCount"]) if isinstance(attrs.get("userCount"), int) else None,
     )
 
 
@@ -425,6 +537,7 @@ def parse_shikimori_media(item: dict[str, Any], *, media_type: MediaType = Media
         synopsis="No synopsis available.",
         media_type=media_type,
         sources=("Shikimori",),
+        format_type=_format_label(item.get("kind")),
     )
 
 
@@ -460,6 +573,9 @@ def parse_jikan_media(item: dict[str, Any], *, media_type: MediaType = MediaType
 
     genres = [str(g.get("name", "")).strip() for g in (item.get("genres") or []) if g.get("name")]
 
+    creators_raw = item.get("studios") if media_type == MediaType.ANIME else item.get("authors")
+    creators = [str(c.get("name", "")).strip() for c in (creators_raw or []) if c and c.get("name")]
+
     return CatalogItem(
         external_id=int(item["mal_id"]),
         title=title,
@@ -469,9 +585,13 @@ def parse_jikan_media(item: dict[str, Any], *, media_type: MediaType = MediaType
         release_status=release_status,
         community_score=community_score,
         cover_url=cover_url,
-        synopsis=clean_synopsis(item.get("synopsis")),
+        synopsis=clean_synopsis(item.get("synopsis"), max_length=200),
         media_type=media_type,
         sources=("MAL",),
+        full_synopsis=clean_synopsis(item.get("synopsis"), max_length=2500),
+        format_type=_format_label(item.get("type")),
+        studios_or_authors=", ".join(creators[:3]),
+        popularity=int(item["members"]) if isinstance(item.get("members"), int) else None,
     )
 
 
@@ -498,6 +618,16 @@ def deduplicate_catalog_items(items: list[CatalogItem]) -> list[CatalogItem]:
             if existing.synopsis and existing.synopsis != "No synopsis available."
             else item.synopsis
         )
+        merged_full_synopsis = (
+            existing.full_synopsis
+            if existing.full_synopsis and existing.full_synopsis != "No synopsis available."
+            else item.full_synopsis
+        )
+        merged_format = existing.format_type or item.format_type
+        merged_season = existing.season or item.season
+        merged_creators = existing.studios_or_authors or item.studios_or_authors
+        merged_pop = existing.popularity if existing.popularity is not None else item.popularity
+        merged_reason = existing.recommendation_reason or item.recommendation_reason
 
         merged[key] = replace(
             existing,
@@ -507,6 +637,12 @@ def deduplicate_catalog_items(items: list[CatalogItem]) -> list[CatalogItem]:
             community_score=merged_score,
             cover_url=merged_cover,
             synopsis=merged_synopsis,
+            full_synopsis=merged_full_synopsis,
+            format_type=merged_format,
+            season=merged_season,
+            studios_or_authors=merged_creators,
+            popularity=merged_pop,
+            recommendation_reason=merged_reason,
             sources=combined_sources,
         )
 
@@ -767,6 +903,213 @@ class AnimeCatalogClient:
         self.last_active_sources = active_sources
         deduped = deduplicate_catalog_items(ordered_items)
         return deduped, any_next
+
+    def _fetch_anilist_recommendations_for_seed(
+        self,
+        *,
+        seed_title: str,
+        media_type: MediaType,
+    ) -> list[CatalogItem]:
+        """Fetch AniList community recommendations for one seed anime or manga."""
+        variables = {
+            "search": seed_title[:MAX_SEARCH_LENGTH],
+            "mediaType": "MANGA" if media_type == MediaType.MANGA else "ANIME",
+        }
+        payload = json.dumps({"query": _ANILIST_REC_QUERY, "variables": variables}).encode("utf-8")
+        request = urllib.request.Request(
+            self.endpoint,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": USER_AGENT,
+            },
+            method="POST",
+        )
+        with _SAFE_OPENER.open(request, timeout=self.timeout) as response:
+            raw_bytes = _read_bounded(response, MAX_JSON_BYTES)
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+
+        media_node = (parsed.get("data") or {}).get("Media") or {}
+        rec_nodes = ((media_node.get("recommendations") or {}).get("nodes") or [])
+        results: list[CatalogItem] = []
+        for node in rec_nodes:
+            rec_media = (node or {}).get("mediaRecommendation")
+            if not rec_media:
+                continue
+            parsed_item = parse_anilist_media(rec_media, media_type=media_type)
+            results.append(
+                replace(parsed_item, recommendation_reason=f"Because you liked {seed_title}")
+            )
+        return results
+
+    def _fetch_anilist_by_genres(
+        self,
+        *,
+        media_type: MediaType,
+        genres: list[str],
+        per_page: int = 10,
+    ) -> list[CatalogItem]:
+        """Fetch top-rated titles matching preferred genres (or overall top picks if empty)."""
+        variables: dict[str, Any] = {
+            "page": 1,
+            "perPage": per_page,
+            "mediaType": "MANGA" if media_type == MediaType.MANGA else "ANIME",
+            "sort": ["SCORE_DESC", "POPULARITY_DESC"],
+        }
+        if genres:
+            variables["genres"] = genres[:3]
+
+        payload = json.dumps({"query": _ANILIST_QUERY, "variables": variables}).encode("utf-8")
+        request = urllib.request.Request(
+            self.endpoint,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": USER_AGENT,
+            },
+            method="POST",
+        )
+        with _SAFE_OPENER.open(request, timeout=self.timeout) as response:
+            raw_bytes = _read_bounded(response, MAX_JSON_BYTES)
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+
+        media_list = ((parsed.get("data") or {}).get("Page") or {}).get("media") or []
+        reason = (
+            f"Matches your top genres: {', '.join(genres[:2])}"
+            if genres
+            else "Highly rated starter pick"
+        )
+        return [
+            replace(parse_anilist_media(entry, media_type=media_type), recommendation_reason=reason)
+            for entry in media_list
+        ]
+
+    def fetch_recommendations(
+        self,
+        *,
+        seed_entries: list[tuple[MediaType, str]],
+        top_genres: list[str],
+        exclude_keys: set[tuple[MediaType, str]],
+        target_media_type: Optional[MediaType] = None,
+    ) -> tuple[list[CatalogItem], list[str]]:
+        """Generate personalized Anime & Manga recommendations across multiple sources.
+
+        Returns `(recommended_items, active_sources)`.
+        """
+        target_types = (
+            [target_media_type]
+            if target_media_type is not None
+            else [MediaType.ANIME, MediaType.MANGA]
+        )
+
+        # Pick up to 3 seed titles matching requested target media types.
+        filtered_seeds = [
+            (mtype, title)
+            for (mtype, title) in seed_entries
+            if mtype in target_types and title.strip()
+        ][:3]
+
+        tasks: list[tuple[str, Any]] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            for mtype, seed_title in filtered_seeds:
+                tasks.append((
+                    "AniList",
+                    pool.submit(
+                        self._fetch_anilist_recommendations_for_seed,
+                        seed_title=seed_title,
+                        media_type=mtype,
+                    ),
+                ))
+
+            for mtype in target_types:
+                tasks.append((
+                    "AniList",
+                    pool.submit(
+                        self._fetch_anilist_by_genres,
+                        media_type=mtype,
+                        genres=top_genres,
+                        per_page=10,
+                    ),
+                ))
+                # Pull top-rated Anime/Manga from Kitsu & Shikimori as well for multi-source breadth.
+                tasks.append((
+                    "Kitsu",
+                    pool.submit(
+                        lambda mt=mtype: [
+                            replace(
+                                item,
+                                recommendation_reason=(
+                                    f"Popular in {mt.value}"
+                                    if not top_genres
+                                    else f"Top-rated {mt.value} pick"
+                                ),
+                            )
+                            for item in self._fetch_kitsu(
+                                media_type=mt,
+                                category=CatalogCategory.RELEASED,
+                                search_query="",
+                                sort_by=CatalogSort.TOP_RATED,
+                                page=1,
+                                per_page=6,
+                            )[0]
+                        ]
+                    ),
+                ))
+                tasks.append((
+                    "Shikimori",
+                    pool.submit(
+                        lambda mt=mtype: [
+                            replace(
+                                item,
+                                recommendation_reason=f"Top-ranked {mt.value} pick",
+                            )
+                            for item in self._fetch_shikimori(
+                                media_type=mt,
+                                category=CatalogCategory.RELEASED,
+                                search_query="",
+                                sort_by=CatalogSort.TOP_RATED,
+                                page=1,
+                                per_page=6,
+                            )[0]
+                        ]
+                    ),
+                ))
+
+            collected: list[CatalogItem] = []
+            active_sources: list[str] = []
+            success_count = 0
+            for src_name, future in tasks:
+                try:
+                    batch = future.result()
+                    success_count += 1
+                    if batch and src_name not in active_sources:
+                        active_sources.append(src_name)
+                    collected.extend(batch)
+                except Exception:
+                    continue
+
+        if success_count == 0:
+            raise CatalogError(
+                "Could not fetch recommendations right now. Check your internet connection and retry."
+            )
+
+        deduped = deduplicate_catalog_items(collected)
+        filtered = [
+            item
+            for item in deduped
+            if item.unique_key not in exclude_keys and item.media_type in target_types
+        ]
+        # Rank personalized 'Because you liked...' picks first, then by community score.
+        filtered.sort(
+            key=lambda item: (
+                0 if item.recommendation_reason.startswith("Because you liked") else 1,
+                -(item.community_score or 0.0),
+                item.title.lower(),
+            )
+        )
+        return filtered[:24], active_sources
 
     def fetch_image(self, url: str) -> Optional[Image.Image]:
         """Download and decode a remote cover image into a PIL Image, or None on error."""

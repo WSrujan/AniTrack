@@ -11,10 +11,10 @@ from anitrack.service import AnimeService
 from anitrack.ui.components.anime_card import AnimeCard
 from anitrack.ui.components.empty_state import EmptyState
 from anitrack.ui.components.stat_card import StatCard
-from anitrack.ui.theme import PALETTE, STATUS_COLORS, refresh_scroll_region
+from anitrack.ui.theme import PALETTE, STATUS_COLORS, SmoothScrollableFrame, refresh_scroll_region
 
 
-class DashboardView(ctk.CTkScrollableFrame):
+class DashboardView(SmoothScrollableFrame):
     """Overview screen with library KPIs, status counts, and recently updated anime."""
 
     def __init__(
@@ -25,6 +25,7 @@ class DashboardView(ctk.CTkScrollableFrame):
         on_add_anime: Callable[[], None],
         on_edit_anime: Callable[[Anime], None],
         on_delete_anime: Callable[[Anime], None],
+        on_details: Optional[Callable[[Anime], None]],
         on_increment_episode: Callable[[int, int], None],
         on_toggle_favorite: Callable[[int], None],
         on_open_status: Callable[[AnimeStatus], None],
@@ -35,6 +36,7 @@ class DashboardView(ctk.CTkScrollableFrame):
         self._on_add_anime = on_add_anime
         self._on_edit_anime = on_edit_anime
         self._on_delete_anime = on_delete_anime
+        self._on_details = on_details
         self._on_increment_episode = on_increment_episode
         self._on_toggle_favorite = on_toggle_favorite
         self._on_open_status = on_open_status
@@ -45,6 +47,7 @@ class DashboardView(ctk.CTkScrollableFrame):
         self._card_positions: dict[int, tuple[int, int, int, tuple[int, int] | int]] = {}
         self._empty_state: Optional[EmptyState] = None
         self._current_cols = 0
+        self._last_resize_width = 0
         self._resize_after_id: str | None = None
 
         self.grid_columnconfigure(0, weight=1)
@@ -161,7 +164,11 @@ class DashboardView(ctk.CTkScrollableFrame):
         self.bind("<Configure>", self._on_resize, add=True)
         self.refresh()
 
-    def _on_resize(self, _event: object) -> None:
+    def _on_resize(self, event: object) -> None:
+        width = getattr(event, "width", 0)
+        if width <= 0 or width == self._last_resize_width:
+            return
+        self._last_resize_width = width
         if self._resize_after_id is not None:
             self.after_cancel(self._resize_after_id)
         self._resize_after_id = self.after(120, self._reflow_if_needed)
@@ -265,6 +272,7 @@ class DashboardView(ctk.CTkScrollableFrame):
                     on_toggle_favorite=self._on_toggle_favorite,
                     on_edit=self._on_edit_anime,
                     on_delete=self._on_delete_anime,
+                    on_details=self._on_details,
                     compact=True,
                 )
                 self._cards_by_id[anime.id] = card

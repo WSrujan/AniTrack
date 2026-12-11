@@ -26,10 +26,11 @@ A modern, offline-first Windows desktop application for personal **anime and man
 - **Status Breakdown**: Visual progress bars and percentages for every watching status.
 - **Favorite Genres**: Top genres ranked by library representation.
 
-### Discover (Airing Anime, Publishing Manga & Released Titles)
-- **Live Catalog**: Switch between **Anime** and **Manga** and browse **Airing / Publishing** or **Released** titles via AniList's public GraphQL API (no API key required).
-- **Search & Sort**: Search by title and sort by Trending, Most Popular, Highest Rated, or Newest.
-- **One-Click Add**: Add anime straight to **Watching / Watched / Next to Watch** and manga straight to **Reading / Read / Next to Read**, automatically caching cover art locally for offline use.
+### Discover & Recommendations (Multi-Source)
+- **Multi-Source Catalog**: Aggregates **AniList**, **Kitsu**, **Shikimori**, and **Jikan (MyAnimeList)** concurrently with automatic cross-source deduplication and metadata merging (no API key required).
+- **Airing / Publishing & Released**: Switch between **Anime** and **Manga**, filter by **Airing / Publishing** or **Released**, search by title, and sort by Trending, Most Popular, Highest Rated, or Newest.
+- **Personalized Recommendations ("For You")**: Recommends Anime and Manga based on your favorite titles and top genres while excluding entries already in your library.
+- **Detailed Info Modals & One-Click Add**: Click any cover, title, or **Info / Details** button for full synopses, format, season, studio/author, ratings, and notes; add anime straight to **Watching / Watched / Next to Watch** or manga to **Reading / Read / Next to Read**.
 
 ### User Interface
 - **Dark & Light Themes**: Sleek dark mode with purple accents by default, plus an instant light mode toggle in the sidebar.
@@ -113,10 +114,11 @@ AniTrack/
 │           │   ├── empty_state.py # Helpful empty-state widget
 │           │   └── stat_card.py   # Reusable KPI summary card
 │           └── views/
-│               ├── dashboard_view.py   # Overview KPIs and recently updated entries
-│               ├── library_view.py     # Search, filter, sort, and responsive card grid
-│               ├── discover_view.py    # Currently airing & released catalog browser
-│               └── statistics_view.py  # Watch stats, status bars, and top genres
+│               ├── dashboard_view.py       # Overview KPIs and recently updated entries
+│               ├── library_view.py         # Search, filter, sort, and responsive card grid
+│               ├── discover_view.py        # Multi-source airing & released catalog browser
+│               ├── recommendations_view.py # Personalized Anime & Manga recommendations
+│               └── statistics_view.py      # Watch stats, status bars, and top genres
 ├── tests/
 │   ├── test_catalog.py            # Catalog parser and API error-handling tests
 │   ├── test_database.py           # Database CRUD, filtering, sorting, SQL safety tests

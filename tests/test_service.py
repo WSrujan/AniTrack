@@ -212,6 +212,37 @@ class TestAnimeService(unittest.TestCase):
         self.assertEqual(stats.total_episodes_watched, 10)
         self.assertEqual(stats.total_chapters_read, 220)
 
+    def test_recommendation_profile_prioritizes_favorites_and_excludes_dropped(self) -> None:
+        self.service.add_anime(
+            title="Frieren",
+            media_type=MediaType.ANIME,
+            genre="Adventure, Fantasy",
+            status=AnimeStatus.COMPLETED,
+            personal_rating=9.5,
+            is_favorite=True,
+        )
+        self.service.add_anime(
+            title="Berserk",
+            media_type=MediaType.MANGA,
+            genre="Action, Fantasy",
+            status=AnimeStatus.WATCHING,
+            personal_rating=9.0,
+        )
+        self.service.add_anime(
+            title="Bad Show",
+            media_type=MediaType.ANIME,
+            genre="Horror",
+            status=AnimeStatus.DROPPED,
+            personal_rating=3.0,
+        )
+        seeds, top_genres, exclude_keys = self.service.get_recommendation_profile()
+        self.assertEqual(seeds[0], (MediaType.ANIME, "Frieren"))
+        self.assertIn((MediaType.MANGA, "Berserk"), seeds)
+        self.assertNotIn((MediaType.ANIME, "Bad Show"), seeds)
+        self.assertEqual(top_genres[0], "Fantasy")
+        self.assertIn((MediaType.ANIME, "frieren"), exclude_keys)
+        self.assertIn((MediaType.MANGA, "berserk"), exclude_keys)
+
 
 if __name__ == "__main__":
     unittest.main()

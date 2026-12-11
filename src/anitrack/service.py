@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Optional
 
+from anitrack.catalog import normalize_title_key
 from anitrack.database import AnimeDatabase
 from anitrack.models import (
     MAX_EPISODES,
@@ -274,3 +275,45 @@ class AnimeService:
             favorite_genres=favorite_genres,
             status_breakdown=status_breakdown,
         )
+
+    def get_recommendation_profile(
+        self,
+    ) -> tuple[list[tuple[MediaType, str]], list[str], set[tuple[MediaType, str]]]:
+        """Build seed titles, weighted top genres, and exclusion keys from the user's library."""
+        entries = self.db.list_anime()
+        exclude_keys = {
+            (entry.media_type, normalize_title_key(entry.title))
+            for entry in entries
+            if normalize_title_key(entry.title)
+        }
+
+        scored_seeds: list[tuple[float, MediaType, str]] = []
+        genre_weights: Counter[str] = Counter()
+        genre_names: dict[str, str] = {}
+
+        for entry in entries:
+            if entry.status == AnimeStatus.DROPPED:
+                continue
+            weight = 1.0
+            if entry.is_favorite:
+                weight += 3.0
+            if entry.personal_rating is not None:
+                if entry.personal_rating < 6.0:
+                    continue
+                weight += entry.personal_rating / 2.5
+            if entry.status in (AnimeStatus.COMPLETED, AnimeStatus.WATCHING):
+                weight += 1.0
+
+            scored_seeds.append((weight, entry.media_type, entry.title))
+            for genre in entry.genres_list:
+                key = genre.lower()
+                genre_names.setdefault(key, genre)
+                genre_weights[key] += weight
+
+        scored_seeds.sort(key=lambda item: (-item[0], item[2].lower()))
+        seed_entries = [(mtype, title) for _w, mtype, title in scored_seeds]
+        top_genres = [
+            genre_names[key]
+            for key, _score in sorted(genre_weights.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+        ]
+        return seed_entries, top_genres, exclude_keys

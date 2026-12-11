@@ -10,16 +10,17 @@ from anitrack.models import AnimeStatus
 from anitrack.service import AnimeService
 from anitrack.ui.components.empty_state import EmptyState
 from anitrack.ui.components.stat_card import StatCard
-from anitrack.ui.theme import PALETTE, STATUS_COLORS, refresh_scroll_region
+from anitrack.ui.theme import PALETTE, STATUS_COLORS, SmoothScrollableFrame, refresh_scroll_region
 
 
-class StatisticsView(ctk.CTkScrollableFrame):
+class StatisticsView(SmoothScrollableFrame):
     """Analytics dashboard for episodes watched, ratings, genres, and status ratios."""
 
     def __init__(self, master: ctk.CTkBaseClass, *, service: AnimeService) -> None:
         super().__init__(master, fg_color="transparent", corner_radius=0)
         self._service = service
         self._panel_cols = 2
+        self._last_resize_width = 0
         self._resize_after_id: str | None = None
         self._status_widgets: dict[AnimeStatus, tuple[ctk.CTkLabel, ctk.CTkProgressBar]] = {}
         self._rendered_genres_sig: Optional[tuple] = None
@@ -175,7 +176,11 @@ class StatisticsView(ctk.CTkScrollableFrame):
 
         ctk.CTkFrame(self._status_panel, height=8, fg_color="transparent").grid(row=10, column=0)
 
-    def _on_resize(self, _event: object) -> None:
+    def _on_resize(self, event: object) -> None:
+        width = getattr(event, "width", 0)
+        if width <= 0 or width == self._last_resize_width:
+            return
+        self._last_resize_width = width
         if self._resize_after_id is not None:
             self.after_cancel(self._resize_after_id)
         self._resize_after_id = self.after(120, self._reflow_panels)

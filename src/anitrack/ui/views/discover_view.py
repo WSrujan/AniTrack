@@ -18,8 +18,15 @@ from anitrack.catalog import (
 )
 from anitrack.models import AnimeStatus, MediaType
 from anitrack.service import AnimeService
+from anitrack.ui.components.dialogs import CatalogDetailDialog
 from anitrack.ui.components.empty_state import EmptyState
-from anitrack.ui.theme import PALETTE, STATUS_COLORS, load_cover_ctk_image, refresh_scroll_region
+from anitrack.ui.theme import (
+    PALETTE,
+    STATUS_COLORS,
+    SmoothScrollableFrame,
+    load_cover_ctk_image,
+    refresh_scroll_region,
+)
 
 _REMOTE_THUMB_CACHE: dict[str, ctk.CTkImage] = {}
 
@@ -35,6 +42,7 @@ class CatalogCard(ctk.CTkFrame):
         existing_status: Optional[AnimeStatus],
         catalog_client: AnimeCatalogClient,
         on_quick_add: Callable[[CatalogItem, AnimeStatus], None],
+        on_show_details: Optional[Callable[[CatalogItem, Optional[ctk.CTkImage]], None]] = None,
     ) -> None:
         super().__init__(
             master,
@@ -45,20 +53,24 @@ class CatalogCard(ctk.CTkFrame):
         )
         self._item = item
         self._client = catalog_client
+        self._on_show_details = on_show_details
         self._cover_size = (92, 132)
         self._last_wrap_width = 0
+        self._current_cover_image: Optional[ctk.CTkImage] = _REMOTE_THUMB_CACHE.get(item.cover_url)
         self.grid_columnconfigure(1, weight=1, minsize=210)
 
-        initial_cover = _REMOTE_THUMB_CACHE.get(item.cover_url) or load_cover_ctk_image(
+        initial_cover = self._current_cover_image or load_cover_ctk_image(
             "", item.title, size=self._cover_size
         )
         self._cover_label = ctk.CTkLabel(
             self,
             text="",
             image=initial_cover,
-            corner_radius=10,
+            cursor="hand2" if on_show_details else "",
         )
         self._cover_label.grid(row=0, column=0, rowspan=5, sticky="n", padx=(12, 10), pady=12)
+        if on_show_details is not None:
+            self._cover_label.bind("<Button-1>", lambda _e: self._open_details())
 
         if item.cover_url and item.cover_url not in _REMOTE_THUMB_CACHE:
             threading.Thread(target=self._load_remote_cover, daemon=True).start()
@@ -77,8 +89,11 @@ class CatalogCard(ctk.CTkFrame):
             anchor="w",
             wraplength=200,
             justify="left",
+            cursor="hand2" if on_show_details else "",
         )
         self._title_label.grid(row=0, column=0, sticky="w")
+        if on_show_details is not None:
+            self._title_label.bind("<Button-1>", lambda _e: self._open_details())
 
         # Badges & metadata row
         meta_row = ctk.CTkFrame(self, fg_color="transparent")
@@ -134,10 +149,17 @@ class CatalogCard(ctk.CTkFrame):
             text_color=PALETTE["text_secondary"],
         )
 
-        # Genres
-        genres_text = item.genres_text or "No genres listed"
-        if len(genres_text) > 46:
-            genres_text = genres_text[:43].rstrip() + "..."
+        # Genres (+ recommendation reason or format if present)
+        extra_bits: list[str] = []
+        if item.recommendation_reason:
+            extra_bits.append(item.recommendation_reason)
+        if item.format_type:
+            extra_bits.append(item.format_type)
+        if item.genres_text:
+            extra_bits.append(item.genres_text)
+        genres_text = "  •  ".join(extra_bits) if extra_bits else "No genres listed"
+        if len(genres_text) > 54:
+            genres_text = genres_text[:51].rstrip() + "..."
         ctk.CTkLabel(
             self,
             text=genres_text,
@@ -186,11 +208,29 @@ class CatalogCard(ctk.CTkFrame):
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda s=target_status: on_quick_add(item, s),
             )
-            btn.pack(side="left", padx=(0, 5) if idx < 2 else 0)
+            btn.pack(side="left", padx=(0, 4))
             self._quick_buttons[target_status] = (label, btn)
+
+        if self._on_show_details is not None:
+            ctk.CTkButton(
+                actions_row,
+                text="Details",
+                width=0,
+                height=29,
+                corner_radius=8,
+                fg_color=PALETTE["accent_soft"],
+                hover_color=PALETTE["nav_hover"],
+                text_color=PALETTE["accent_text"],
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=self._open_details,
+            ).pack(side="right")
 
         self.bind("<Configure>", self._on_card_configure)
         self.update_existing_status(existing_status)
+
+    def _open_details(self) -> None:
+        if self._on_show_details is not None:
+            self._on_show_details(self._item, self._current_cover_image)
 
     def _on_card_configure(self, event: object) -> None:
         width = getattr(event, "width", 0)
@@ -245,6 +285,7 @@ class CatalogCard(ctk.CTkFrame):
             pass
 
     def _apply_cover_if_alive(self, ctk_img: ctk.CTkImage) -> None:
+        self._current_cover_image = ctk_img
         if self.winfo_exists() and self._cover_label.winfo_exists():
             self._cover_label.configure(image=ctk_img)
 
@@ -277,6 +318,7 @@ class DiscoverView(ctk.CTkFrame):
         self._error_message: Optional[str] = None
         self._fetch_seq = 0
         self._current_cols = 0
+        self._last_resize_width = 0
         self._resize_after_id: Optional[str] = None
         self._loaded_once = False
 
@@ -392,7 +434,7 @@ class DiscoverView(ctk.CTkFrame):
         ).grid(row=0, column=2)
 
         # Scrollable catalog area
-        self._scroll_area = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
+        self._scroll_area = SmoothScrollableFrame(self, fg_color="transparent", corner_radius=0)
         self._scroll_area.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 8))
         self._scroll_area.bind("<Configure>", self._on_resize, add=True)
 
@@ -543,7 +585,11 @@ class DiscoverView(ctk.CTkFrame):
         self._update_pager()
         self._render_content(reset_scroll=True)
 
-    def _on_resize(self, _event: object) -> None:
+    def _on_resize(self, event: object) -> None:
+        width = getattr(event, "width", 0)
+        if width <= 0 or width == self._last_resize_width:
+            return
+        self._last_resize_width = width
         if self._resize_after_id is not None:
             self.after_cancel(self._resize_after_id)
         self._resize_after_id = self.after(120, self._reflow_if_needed)
@@ -710,11 +756,22 @@ class DiscoverView(ctk.CTkFrame):
                 existing_status=existing_status,
                 catalog_client=self._client,
                 on_quick_add=self._handle_quick_add,
+                on_show_details=self._open_catalog_details,
             )
             card.grid(row=row, column=col, sticky="nsew", padx=6, pady=(0, 12))
             self._catalog_cards[item.unique_key] = card
 
         refresh_scroll_region(self._scroll_area, reset_top=reset_scroll)
+
+    def _open_catalog_details(self, item: CatalogItem, cover: Optional[ctk.CTkImage]) -> None:
+        existing = self._library_status_index().get((item.media_type, item.title.strip().lower()))
+        CatalogDetailDialog(
+            self.winfo_toplevel(),
+            item=item,
+            existing_status=existing[1] if existing is not None else None,
+            cover_image=cover,
+            on_quick_add=self._handle_quick_add,
+        )
 
     def _reset_search(self) -> None:
         self._search_var.set("")

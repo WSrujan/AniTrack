@@ -326,6 +326,68 @@ class TestCatalogClient(unittest.TestCase):
         self.assertEqual(items[0].sources, ("AniList", "Kitsu"))
         self.assertEqual(client.last_active_sources, ["AniList", "Kitsu", "Shikimori"])
 
+    def test_fetch_recommendations_excludes_library_and_merges_sources(self) -> None:
+        client = AnimeCatalogClient()
+        seed_rec = CatalogItem(
+            external_id=21827,
+            title="Violet Evergarden",
+            genres=["Drama", "Fantasy"],
+            release_year=2018,
+            total_episodes=13,
+            release_status="Released",
+            community_score=8.5,
+            cover_url="",
+            synopsis="Emotional letters.",
+            media_type=MediaType.ANIME,
+            recommendation_reason="Because you liked Frieren",
+        )
+        already_in_lib = CatalogItem(
+            external_id=154587,
+            title="Frieren",
+            genres=["Fantasy"],
+            release_year=2023,
+            total_episodes=28,
+            release_status="Released",
+            community_score=9.1,
+            cover_url="",
+            synopsis="Already watched.",
+            media_type=MediaType.ANIME,
+            recommendation_reason="Top pick",
+        )
+        manga_rec = CatalogItem(
+            external_id=30002,
+            title="Vagabond",
+            genres=["Action", "Drama"],
+            release_year=1998,
+            total_episodes=327,
+            release_status="Released",
+            community_score=9.2,
+            cover_url="",
+            synopsis="Samurai journey.",
+            media_type=MediaType.MANGA,
+            sources=("Kitsu",),
+        )
+
+        with (
+            patch.object(client, "_fetch_anilist_recommendations_for_seed", return_value=[seed_rec]),
+            patch.object(client, "_fetch_anilist_by_genres", return_value=[already_in_lib]),
+            patch.object(client, "_fetch_kitsu", return_value=([manga_rec], False)),
+            patch.object(client, "_fetch_shikimori", return_value=([], False)),
+        ):
+            recs, sources = client.fetch_recommendations(
+                seed_entries=[(MediaType.ANIME, "Frieren")],
+                top_genres=["Fantasy"],
+                exclude_keys={(MediaType.ANIME, "frieren")},
+                target_media_type=None,
+            )
+
+        titles = [item.title for item in recs]
+        self.assertIn("Violet Evergarden", titles)
+        self.assertIn("Vagabond", titles)
+        self.assertNotIn("Frieren", titles)
+        self.assertEqual(recs[0].title, "Violet Evergarden")
+        self.assertIn("AniList", sources)
+
 
 if __name__ == "__main__":
     unittest.main()

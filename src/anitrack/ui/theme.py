@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, Optional
 
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageFont, UnidentifiedImageError
@@ -144,3 +145,63 @@ def refresh_scroll_region(scrollable: ctk.CTkScrollableFrame, *, reset_top: bool
             pass
 
     scrollable.after_idle(_apply)
+
+
+class SmoothScrollableFrame(ctk.CTkScrollableFrame):
+    """CTkScrollableFrame tuned to avoid Windows scroll blur and wheel backlog."""
+
+    def __init__(self, master: Any, **kwargs: Any) -> None:
+        self._pending_wheel_y = 0
+        self._pending_wheel_x = 0
+        self._wheel_flush_id: Optional[str] = None
+        super().__init__(master, **kwargs)
+        self._parent_canvas.configure(yscrollincrement=18, xscrollincrement=18)
+
+    def _set_scroll_increments(self) -> None:
+        self._parent_canvas.configure(xscrollincrement=18, yscrollincrement=18)
+
+    def _mouse_wheel_all(self, event: Any) -> None:
+        if not self.winfo_ismapped() or not self._check_if_valid_scroll(event.widget):
+            return
+        delta = getattr(event, "delta", 0)
+        if delta == 0:
+            num = getattr(event, "num", 0)
+            delta = 120 if num == 4 else (-120 if num == 5 else 0)
+        if delta == 0:
+            return
+
+        if self._shift_pressed:
+            self._pending_wheel_x += delta
+        else:
+            self._pending_wheel_y += delta
+
+        if self._wheel_flush_id is None:
+            self._wheel_flush_id = self.after(14, self._flush_wheel_scroll)
+
+    def _flush_wheel_scroll(self) -> None:
+        self._wheel_flush_id = None
+        if not self.winfo_exists():
+            return
+
+        dy = self._pending_wheel_y
+        dx = self._pending_wheel_x
+        self._pending_wheel_y = 0
+        self._pending_wheel_x = 0
+
+        scrolled = False
+        if dy != 0 and self._parent_canvas.yview() != (0.0, 1.0):
+            steps = int(round(-dy / 40.0))
+            if steps == 0:
+                steps = -1 if dy > 0 else 1
+            self._parent_canvas.yview_scroll(steps, "units")
+            scrolled = True
+
+        if dx != 0 and self._parent_canvas.xview() != (0.0, 1.0):
+            steps_x = int(round(-dx / 40.0))
+            if steps_x == 0:
+                steps_x = -1 if dx > 0 else 1
+            self._parent_canvas.xview_scroll(steps_x, "units")
+            scrolled = True
+
+        if scrolled:
+            self._parent_canvas.update_idletasks()

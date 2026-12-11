@@ -7,8 +7,9 @@ from typing import Any, Callable, Optional
 
 import customtkinter as ctk
 
+from anitrack.catalog import CatalogItem
 from anitrack.models import Anime, AnimeStatus, MediaType, ValidationError
-from anitrack.ui.theme import PALETTE
+from anitrack.ui.theme import PALETTE, STATUS_COLORS, load_cover_ctk_image
 
 
 def _center_toplevel(window: ctk.CTkToplevel, parent: ctk.CTkBaseClass, width: int, height: int) -> None:
@@ -498,4 +499,463 @@ class AnimeFormDialog(ctk.CTkToplevel):
             self._show_error(f"Could not save anime: {exc}")
             return
 
+        self.destroy()
+
+
+class LibraryDetailDialog(ctk.CTkToplevel):
+    """Rich detail modal for viewing full metadata, notes, and quick progress for a library entry."""
+
+    def __init__(
+        self,
+        master: ctk.CTkBaseClass,
+        *,
+        anime: Anime,
+        on_increment: Callable[[int, int], None],
+        on_toggle_favorite: Callable[[int], None],
+        on_edit: Callable[[Anime], None],
+        on_delete: Callable[[Anime], None],
+    ) -> None:
+        super().__init__(master, fg_color=PALETTE["bg_window"])
+        self._anime = anime
+        self._on_increment = on_increment
+        self._on_toggle_favorite = on_toggle_favorite
+
+        self.title(anime.title)
+        self.minsize(560, 520)
+        self.transient(master)
+        _center_toplevel(self, master, 640, 580)
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        body = ctk.CTkScrollableFrame(
+            self,
+            fg_color=PALETTE["bg_card"],
+            border_color=PALETTE["border"],
+            border_width=1,
+            corner_radius=14,
+        )
+        body.grid(row=0, column=0, sticky="nsew", padx=16, pady=(16, 10))
+        body.grid_columnconfigure(1, weight=1)
+
+        cover_img = load_cover_ctk_image(anime.cover_image, anime.title, size=(156, 222))
+        ctk.CTkLabel(body, text="", image=cover_img).grid(
+            row=0, column=0, rowspan=5, sticky="n", padx=(16, 18), pady=16
+        )
+
+        # Title + Favorite
+        top_row = ctk.CTkFrame(body, fg_color="transparent")
+        top_row.grid(row=0, column=1, sticky="ew", padx=(0, 16), pady=(16, 6))
+        top_row.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            top_row,
+            text=anime.title,
+            font=ctk.CTkFont(size=20, weight="bold"),
+            text_color=PALETTE["text_primary"],
+            wraplength=360,
+            justify="left",
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        # Badges
+        badges = ctk.CTkFrame(body, fg_color="transparent")
+        badges.grid(row=1, column=1, sticky="ew", padx=(0, 16), pady=(0, 8))
+
+        is_manga = anime.media_type == MediaType.MANGA
+        ctk.CTkLabel(
+            badges,
+            text=anime.media_type.value,
+            fg_color=("#CCFBF1", "#134E4A") if is_manga else PALETTE["accent_soft"],
+            text_color=("#0F766E", "#5EEAD4") if is_manga else PALETTE["accent_text"],
+            corner_radius=6,
+            padx=8,
+            pady=3,
+            font=ctk.CTkFont(size=11, weight="bold"),
+        ).pack(side="left", padx=(0, 6))
+
+        ctk.CTkLabel(
+            badges,
+            text=anime.status.value,
+            fg_color=STATUS_COLORS[anime.status],
+            text_color="#FFFFFF",
+            corner_radius=6,
+            padx=8,
+            pady=3,
+            font=ctk.CTkFont(size=11, weight="bold"),
+        ).pack(side="left", padx=(0, 6))
+
+        if anime.is_ongoing:
+            ctk.CTkLabel(
+                badges,
+                text="Ongoing",
+                fg_color=PALETTE["accent_soft"],
+                text_color=PALETTE["accent_text"],
+                corner_radius=6,
+                padx=8,
+                pady=3,
+                font=ctk.CTkFont(size=11, weight="bold"),
+            ).pack(side="left")
+
+        # Metadata facts
+        meta_lines: list[str] = []
+        if anime.release_year is not None:
+            meta_lines.append(f"Release Year: {anime.release_year}")
+        rating_txt = f"★ {anime.personal_rating:.1f} / 10" if anime.personal_rating is not None else "Unrated"
+        meta_lines.append(f"Personal Rating: {rating_txt}")
+        meta_lines.append(f"Favorite: {'Yes ♥' if anime.is_favorite else 'No'}")
+        if anime.genres_list:
+            meta_lines.append(f"Genres: {', '.join(anime.genres_list)}")
+        else:
+            meta_lines.append("Genres: None tagged")
+
+        ctk.CTkLabel(
+            body,
+            text="\n".join(meta_lines),
+            font=ctk.CTkFont(size=13),
+            text_color=PALETTE["text_secondary"],
+            justify="left",
+            anchor="w",
+            wraplength=380,
+        ).grid(row=2, column=1, sticky="ew", padx=(0, 16), pady=(0, 10))
+
+        # Progress bar + quick step buttons
+        prog_box = ctk.CTkFrame(
+            body,
+            fg_color=PALETTE["bg_card_alt"],
+            border_color=PALETTE["border"],
+            border_width=1,
+            corner_radius=10,
+        )
+        prog_box.grid(row=3, column=1, sticky="ew", padx=(0, 16), pady=(0, 12))
+        prog_box.grid_columnconfigure(0, weight=1)
+
+        pct = f"{anime.progress_percent}%" if anime.progress_percent is not None else "Ongoing"
+        ctk.CTkLabel(
+            prog_box,
+            text=f"Progress: {anime.episodes_display}  ({pct})",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=PALETTE["text_primary"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+
+        bar = ctk.CTkProgressBar(
+            prog_box,
+            height=9,
+            corner_radius=5,
+            fg_color=PALETTE["progress_track"],
+            progress_color=STATUS_COLORS[anime.status],
+        )
+        bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
+        bar.set(anime.progress_ratio if anime.progress_ratio is not None else 0.45)
+
+        if anime.id is not None:
+            aid = anime.id
+            step_row = ctk.CTkFrame(prog_box, fg_color="transparent")
+            step_row.grid(row=2, column=0, sticky="w", padx=12, pady=(0, 10))
+
+            for label, delta in (("−1", -1), ("+1", 1), ("+5", 5)):
+                ctk.CTkButton(
+                    step_row,
+                    text=label,
+                    width=44,
+                    height=28,
+                    corner_radius=8,
+                    fg_color=PALETTE["accent"] if delta > 0 else PALETTE["bg_card"],
+                    hover_color=PALETTE["accent_hover"] if delta > 0 else PALETTE["nav_hover"],
+                    text_color="#FFFFFF" if delta > 0 else PALETTE["text_primary"],
+                    border_width=0 if delta > 0 else 1,
+                    border_color=PALETTE["border"],
+                    font=ctk.CTkFont(size=12, weight="bold"),
+                    command=lambda d=delta: self._step_and_close(aid, d),
+                ).pack(side="left", padx=(0, 6))
+
+            ctk.CTkButton(
+                step_row,
+                text="♥ Unfavorite" if anime.is_favorite else "♡ Favorite",
+                width=100,
+                height=28,
+                corner_radius=8,
+                fg_color=PALETTE["bg_card"],
+                hover_color=PALETTE["nav_hover"],
+                text_color=PALETTE["favorite_on"] if anime.is_favorite else PALETTE["text_secondary"],
+                border_width=1,
+                border_color=PALETTE["border"],
+                font=ctk.CTkFont(size=12, weight="bold"),
+                command=lambda: self._fav_and_close(aid),
+            ).pack(side="left", padx=(4, 0))
+
+        # Personal Notes section
+        ctk.CTkLabel(
+            body,
+            text="Personal Notes / Details",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=PALETTE["text_primary"],
+            anchor="w",
+        ).grid(row=5, column=0, columnspan=2, sticky="ew", padx=16, pady=(4, 4))
+
+        notes_text = anime.notes.strip() if anime.notes.strip() else "No personal notes recorded yet."
+        notes_box = ctk.CTkTextbox(
+            body,
+            height=115,
+            fg_color=PALETTE["bg_input"],
+            border_color=PALETTE["border"],
+            border_width=1,
+            corner_radius=8,
+            wrap="word",
+        )
+        notes_box.grid(row=6, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 10))
+        notes_box.insert("1.0", notes_text)
+        notes_box.configure(state="disabled")
+
+        created_short = anime.created_at[:10] if anime.created_at else "N/A"
+        updated_short = anime.updated_at[:10] if anime.updated_at else "N/A"
+        ctk.CTkLabel(
+            body,
+            text=f"Added: {created_short}   •   Last Updated: {updated_short}",
+            font=ctk.CTkFont(size=11),
+            text_color=PALETTE["text_muted"],
+            anchor="w",
+        ).grid(row=7, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
+
+        # Footer buttons
+        footer = ctk.CTkFrame(self, fg_color="transparent")
+        footer.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 16))
+
+        ctk.CTkButton(
+            footer,
+            text="Delete",
+            width=84,
+            height=36,
+            corner_radius=10,
+            fg_color="transparent",
+            hover_color=PALETTE["danger_soft"],
+            text_color=PALETTE["danger"],
+            border_width=1,
+            border_color=PALETTE["danger"],
+            command=lambda: self._chain_action(lambda: on_delete(anime)),
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            footer,
+            text="Close",
+            width=96,
+            height=36,
+            corner_radius=10,
+            fg_color=PALETTE["bg_card"],
+            hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_primary"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            command=self.destroy,
+        ).pack(side="right", padx=(8, 0))
+
+        ctk.CTkButton(
+            footer,
+            text="Edit Entry",
+            width=112,
+            height=36,
+            corner_radius=10,
+            fg_color=PALETTE["accent"],
+            hover_color=PALETTE["accent_hover"],
+            font=ctk.CTkFont(size=13, weight="bold"),
+            command=lambda: self._chain_action(lambda: on_edit(anime)),
+        ).pack(side="right")
+
+        self.bind("<Escape>", lambda _event: self.destroy())
+        self.after(20, self.grab_set)
+
+    def _step_and_close(self, anime_id: int, delta: int) -> None:
+        self._on_increment(anime_id, delta)
+        self.destroy()
+
+    def _fav_and_close(self, anime_id: int) -> None:
+        self._on_toggle_favorite(anime_id)
+        self.destroy()
+
+    def _chain_action(self, action: Callable[[], None]) -> None:
+        self.destroy()
+        action()
+
+
+class CatalogDetailDialog(ctk.CTkToplevel):
+    """Detailed view modal for an anime or manga from Discover / Recommendations."""
+
+    def __init__(
+        self,
+        master: ctk.CTkBaseClass,
+        *,
+        item: CatalogItem,
+        existing_status: Optional[AnimeStatus],
+        cover_image: Optional[ctk.CTkImage],
+        on_quick_add: Callable[[CatalogItem, AnimeStatus], None],
+    ) -> None:
+        super().__init__(master, fg_color=PALETTE["bg_window"])
+        self._item = item
+        self._on_quick_add = on_quick_add
+
+        self.title(item.title)
+        self.minsize(580, 540)
+        self.transient(master)
+        _center_toplevel(self, master, 660, 600)
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        body = ctk.CTkScrollableFrame(
+            self,
+            fg_color=PALETTE["bg_card"],
+            border_color=PALETTE["border"],
+            border_width=1,
+            corner_radius=14,
+        )
+        body.grid(row=0, column=0, sticky="nsew", padx=16, pady=(16, 10))
+        body.grid_columnconfigure(1, weight=1)
+
+        display_cover = cover_image or load_cover_ctk_image("", item.title, size=(156, 222))
+        ctk.CTkLabel(body, text="", image=display_cover).grid(
+            row=0, column=0, rowspan=4, sticky="n", padx=(16, 18), pady=16
+        )
+
+        ctk.CTkLabel(
+            body,
+            text=item.title,
+            font=ctk.CTkFont(size=20, weight="bold"),
+            text_color=PALETTE["text_primary"],
+            wraplength=380,
+            justify="left",
+            anchor="w",
+        ).grid(row=0, column=1, sticky="ew", padx=(0, 16), pady=(16, 6))
+
+        badges = ctk.CTkFrame(body, fg_color="transparent")
+        badges.grid(row=1, column=1, sticky="ew", padx=(0, 16), pady=(0, 8))
+
+        is_manga = item.media_type == MediaType.MANGA
+        ctk.CTkLabel(
+            badges,
+            text=item.media_type.value,
+            fg_color=("#CCFBF1", "#134E4A") if is_manga else PALETTE["accent_soft"],
+            text_color=("#0F766E", "#5EEAD4") if is_manga else PALETTE["accent_text"],
+            corner_radius=6,
+            padx=8,
+            pady=3,
+            font=ctk.CTkFont(size=11, weight="bold"),
+        ).pack(side="left", padx=(0, 6))
+
+        is_airing = item.release_status in ("Currently Airing", "Publishing")
+        ctk.CTkLabel(
+            badges,
+            text=item.release_status,
+            fg_color=("#059669", "#10B981") if is_airing else ("#2563EB", "#3B82F6"),
+            text_color="#FFFFFF",
+            corner_radius=6,
+            padx=8,
+            pady=3,
+            font=ctk.CTkFont(size=11, weight="bold"),
+        ).pack(side="left", padx=(0, 6))
+
+        if existing_status is not None:
+            ctk.CTkLabel(
+                badges,
+                text=f"In Library: {existing_status.value}",
+                fg_color=PALETTE["accent_soft"],
+                text_color=PALETTE["accent_text"],
+                corner_radius=6,
+                padx=8,
+                pady=3,
+                font=ctk.CTkFont(size=11, weight="bold"),
+            ).pack(side="left")
+
+        details_lines: list[str] = []
+        if item.format_type:
+            details_lines.append(f"Format: {item.format_type}")
+        if item.season:
+            details_lines.append(f"Season / Year: {item.season}")
+        elif item.release_year is not None:
+            details_lines.append(f"Release Year: {item.release_year}")
+        details_lines.append(f"Length: {item.episodes_label}")
+        if item.community_score is not None:
+            details_lines.append(f"Community Score: ★ {item.community_score:.1f} / 10")
+        if item.studios_or_authors:
+            label = "Author / Staff" if is_manga else "Studio / Creators"
+            details_lines.append(f"{label}: {item.studios_or_authors}")
+        if item.genres_text:
+            details_lines.append(f"Genres: {item.genres_text}")
+        if item.sources:
+            details_lines.append(f"Catalog Sources: {', '.join(item.sources)}")
+        if item.recommendation_reason:
+            details_lines.append(f"Why Recommended: {item.recommendation_reason}")
+
+        ctk.CTkLabel(
+            body,
+            text="\n".join(details_lines),
+            font=ctk.CTkFont(size=13),
+            text_color=PALETTE["text_secondary"],
+            justify="left",
+            anchor="w",
+            wraplength=400,
+        ).grid(row=2, column=1, sticky="ew", padx=(0, 16), pady=(0, 12))
+
+        ctk.CTkLabel(
+            body,
+            text="Synopsis",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=PALETTE["text_primary"],
+            anchor="w",
+        ).grid(row=4, column=0, columnspan=2, sticky="ew", padx=16, pady=(6, 4))
+
+        full_syn = item.full_synopsis or item.synopsis or "No synopsis available."
+        syn_box = ctk.CTkTextbox(
+            body,
+            height=175,
+            fg_color=PALETTE["bg_input"],
+            border_color=PALETTE["border"],
+            border_width=1,
+            corner_radius=8,
+            wrap="word",
+        )
+        syn_box.grid(row=5, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 16))
+        syn_box.insert("1.0", full_syn)
+        syn_box.configure(state="disabled")
+
+        footer = ctk.CTkFrame(self, fg_color="transparent")
+        footer.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 16))
+
+        options = (
+            [("Reading", AnimeStatus.WATCHING), ("Read", AnimeStatus.COMPLETED), ("Next to Read", AnimeStatus.PLANNED)]
+            if is_manga
+            else [("Watching", AnimeStatus.WATCHING), ("Watched", AnimeStatus.COMPLETED), ("Next to Watch", AnimeStatus.PLANNED)]
+        )
+        for label, status in options:
+            is_sel = existing_status == status
+            ctk.CTkButton(
+                footer,
+                text=f"{'✓ ' if is_sel else '+ '}{label}",
+                height=36,
+                corner_radius=10,
+                fg_color=STATUS_COLORS[status] if is_sel else PALETTE["accent"],
+                hover_color=PALETTE["accent_hover"],
+                font=ctk.CTkFont(size=12, weight="bold"),
+                command=lambda s=status: self._add_and_close(s),
+            ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            footer,
+            text="Close",
+            width=92,
+            height=36,
+            corner_radius=10,
+            fg_color=PALETTE["bg_card"],
+            hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_primary"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            command=self.destroy,
+        ).pack(side="right")
+
+        self.bind("<Escape>", lambda _event: self.destroy())
+        self.after(20, self.grab_set)
+
+    def _add_and_close(self, status: AnimeStatus) -> None:
+        self._on_quick_add(self._item, status)
         self.destroy()

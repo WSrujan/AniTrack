@@ -11,11 +11,12 @@ import customtkinter as ctk
 from anitrack import __app_name__, __version__
 from anitrack.models import Anime, AnimeStatus
 from anitrack.service import AnimeService
-from anitrack.ui.components.dialogs import AnimeFormDialog, ConfirmDeleteDialog
+from anitrack.ui.components.dialogs import AnimeFormDialog, ConfirmDeleteDialog, LibraryDetailDialog
 from anitrack.ui.theme import PALETTE
 from anitrack.ui.views.dashboard_view import DashboardView
 from anitrack.ui.views.discover_view import DiscoverView
 from anitrack.ui.views.library_view import LibraryView
+from anitrack.ui.views.recommendations_view import RecommendationsView
 from anitrack.ui.views.statistics_view import StatisticsView
 
 
@@ -53,7 +54,7 @@ class AniTrackApp(ctk.CTk):
         )
         self._sidebar.grid(row=0, column=0, sticky="nsew")
         self._sidebar.grid_propagate(False)
-        self._sidebar.grid_rowconfigure(6, weight=1)
+        self._sidebar.grid_rowconfigure(7, weight=1)
         self._sidebar.grid_columnconfigure(0, weight=1)
 
         # Brand block
@@ -97,6 +98,7 @@ class AniTrackApp(ctk.CTk):
             ("dashboard", "  Dashboard"),
             ("library", "  Library"),
             ("discover", "  Discover"),
+            ("recommendations", "  For You"),
             ("statistics", "  Statistics"),
         ]
         for idx, (key, label) in enumerate(nav_items, start=1):
@@ -122,7 +124,7 @@ class AniTrackApp(ctk.CTk):
             hover_color=PALETTE["accent_hover"],
             font=ctk.CTkFont(size=14, weight="bold"),
             command=self._open_add_dialog,
-        ).grid(row=5, column=0, sticky="ew", padx=14, pady=(16, 8))
+        ).grid(row=6, column=0, sticky="ew", padx=14, pady=(16, 8))
 
         # Sidebar footer: Theme switch + version info
         footer = ctk.CTkFrame(
@@ -132,7 +134,7 @@ class AniTrackApp(ctk.CTk):
             border_width=1,
             corner_radius=12,
         )
-        footer.grid(row=7, column=0, sticky="ew", padx=14, pady=16)
+        footer.grid(row=8, column=0, sticky="ew", padx=14, pady=16)
         footer.grid_columnconfigure(0, weight=1)
 
         self._dark_mode_var = ctk.BooleanVar(value=True)
@@ -168,6 +170,7 @@ class AniTrackApp(ctk.CTk):
             on_add_anime=self._open_add_dialog,
             on_edit_anime=self._open_edit_dialog,
             on_delete_anime=self._open_delete_dialog,
+            on_details=self._open_detail_dialog,
             on_increment_episode=self._handle_increment_episode,
             on_toggle_favorite=self._handle_toggle_favorite,
             on_open_status=self._open_library_with_status,
@@ -179,11 +182,18 @@ class AniTrackApp(ctk.CTk):
             on_add_anime=self._open_add_dialog,
             on_edit_anime=self._open_edit_dialog,
             on_delete_anime=self._open_delete_dialog,
+            on_details=self._open_detail_dialog,
             on_increment_episode=self._handle_increment_episode,
             on_toggle_favorite=self._handle_toggle_favorite,
             on_open_discover=lambda: self._switch_view("discover"),
         )
         self._discover_view = DiscoverView(
+            self._content_frame,
+            service=self._service,
+            covers_dir=self._covers_dir,
+            on_library_changed=self._refresh_all_views,
+        )
+        self._recommendations_view = RecommendationsView(
             self._content_frame,
             service=self._service,
             covers_dir=self._covers_dir,
@@ -198,6 +208,7 @@ class AniTrackApp(ctk.CTk):
             "dashboard": self._dashboard_view,
             "library": self._library_view,
             "discover": self._discover_view,
+            "recommendations": self._recommendations_view,
             "statistics": self._statistics_view,
         }
 
@@ -214,7 +225,7 @@ class AniTrackApp(ctk.CTk):
                 view.grid_remove()
 
         target_view = self._views[view_name]
-        if view_name in self._dirty_views or view_name == "discover":
+        if view_name in self._dirty_views or view_name in ("discover", "recommendations"):
             self._dirty_views.discard(view_name)
             target_view.refresh()
 
@@ -280,6 +291,16 @@ class AniTrackApp(ctk.CTk):
                 messagebox.showerror("Delete Error", f"Could not delete entry: {exc}", parent=self)
 
         ConfirmDeleteDialog(self, anime_title=anime.title, on_confirm=confirm)
+
+    def _open_detail_dialog(self, anime: Anime) -> None:
+        LibraryDetailDialog(
+            self,
+            anime=anime,
+            on_increment=self._handle_increment_episode,
+            on_toggle_favorite=self._handle_toggle_favorite,
+            on_edit=self._open_edit_dialog,
+            on_delete=self._open_delete_dialog,
+        )
 
     def _handle_increment_episode(self, anime_id: int, delta: int) -> None:
         try:

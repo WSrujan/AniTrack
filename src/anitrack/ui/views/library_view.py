@@ -10,7 +10,7 @@ from anitrack.models import Anime, AnimeStatus, MediaType, SortOption
 from anitrack.service import AnimeService
 from anitrack.ui.components.anime_card import AnimeCard
 from anitrack.ui.components.empty_state import EmptyState
-from anitrack.ui.theme import PALETTE, refresh_scroll_region
+from anitrack.ui.theme import PALETTE, SmoothScrollableFrame, refresh_scroll_region
 
 
 class LibraryView(ctk.CTkFrame):
@@ -24,6 +24,7 @@ class LibraryView(ctk.CTkFrame):
         on_add_anime: Callable[[], None],
         on_edit_anime: Callable[[Anime], None],
         on_delete_anime: Callable[[Anime], None],
+        on_details: Optional[Callable[[Anime], None]],
         on_increment_episode: Callable[[int, int], None],
         on_toggle_favorite: Callable[[int], None],
         on_open_discover: Callable[[], None],
@@ -33,6 +34,7 @@ class LibraryView(ctk.CTkFrame):
         self._on_add_anime = on_add_anime
         self._on_edit_anime = on_edit_anime
         self._on_delete_anime = on_delete_anime
+        self._on_details = on_details
         self._on_increment_episode = on_increment_episode
         self._on_toggle_favorite = on_toggle_favorite
         self._on_open_discover = on_open_discover
@@ -44,6 +46,7 @@ class LibraryView(ctk.CTkFrame):
         self._empty_mode: Optional[str] = None
         self._last_genre_values: list[str] = ["All Genres"]
         self._current_cols = 0
+        self._last_resize_width = 0
         self._resize_after_id: str | None = None
         self._search_after_id: str | None = None
 
@@ -188,7 +191,7 @@ class LibraryView(ctk.CTkFrame):
         self._sort_menu.grid(row=1, column=3, sticky="ew", padx=(6, 12), pady=(0, 12))
 
         # Scrollable cards area
-        self._scroll_area = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
+        self._scroll_area = SmoothScrollableFrame(self, fg_color="transparent", corner_radius=0)
         self._scroll_area.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 14))
         self._scroll_area.bind("<Configure>", self._on_resize, add=True)
 
@@ -214,7 +217,11 @@ class LibraryView(ctk.CTkFrame):
             self.after_cancel(self._search_after_id)
         self._search_after_id = self.after(180, self.refresh)
 
-    def _on_resize(self, _event: object) -> None:
+    def _on_resize(self, event: object) -> None:
+        width = getattr(event, "width", 0)
+        if width <= 0 or width == self._last_resize_width:
+            return
+        self._last_resize_width = width
         if self._resize_after_id is not None:
             self.after_cancel(self._resize_after_id)
         self._resize_after_id = self.after(120, self._reflow_if_needed)
@@ -353,6 +360,7 @@ class LibraryView(ctk.CTkFrame):
                     on_toggle_favorite=self._on_toggle_favorite,
                     on_edit=self._on_edit_anime,
                     on_delete=self._on_delete_anime,
+                    on_details=self._on_details,
                 )
                 self._cards_by_id[anime.id] = card
             else:

@@ -22,6 +22,7 @@ class AnimeCard(ctk.CTkFrame):
         on_toggle_favorite: Callable[[int], None],
         on_edit: Callable[[Anime], None],
         on_delete: Callable[[Anime], None],
+        on_details: Optional[Callable[[Anime], None]] = None,
         compact: bool = False,
     ) -> None:
         super().__init__(
@@ -36,18 +37,21 @@ class AnimeCard(ctk.CTkFrame):
         self._on_toggle_favorite = on_toggle_favorite
         self._on_edit = on_edit
         self._on_delete = on_delete
+        self._on_details = on_details
         self._cover_size = (84, 120) if compact else (96, 136)
         self._cover_key: Optional[tuple[str, str]] = None
         self._last_wrap_width = 0
 
-        self.grid_columnconfigure(1, weight=1, minsize=190)
+        self.grid_columnconfigure(1, weight=1, minsize=212)
 
         self._cover_label = ctk.CTkLabel(
             self,
             text="",
-            corner_radius=10,
+            cursor="hand2" if on_details else "",
         )
         self._cover_label.grid(row=0, column=0, rowspan=5, sticky="n", padx=(12, 10), pady=12)
+        if on_details is not None:
+            self._cover_label.bind("<Button-1>", lambda _e: self._open_details())
 
         # Header row: Title + Favorite button
         header_row = ctk.CTkFrame(self, fg_color="transparent")
@@ -62,8 +66,11 @@ class AnimeCard(ctk.CTkFrame):
             anchor="w",
             wraplength=180,
             justify="left",
+            cursor="hand2" if on_details else "",
         )
         self._title_label.grid(row=0, column=0, sticky="w")
+        if on_details is not None:
+            self._title_label.bind("<Button-1>", lambda _e: self._open_details())
 
         self._fav_btn = ctk.CTkButton(
             header_row,
@@ -175,7 +182,7 @@ class AnimeCard(ctk.CTkFrame):
         self._dec_btn = ctk.CTkButton(
             actions_row,
             text="−1",
-            width=32,
+            width=28,
             height=28,
             corner_radius=8,
             fg_color=PALETTE["bg_card_alt"],
@@ -186,12 +193,12 @@ class AnimeCard(ctk.CTkFrame):
             font=ctk.CTkFont(size=12, weight="bold"),
             command=lambda: self._handle_increment(-1),
         )
-        self._dec_btn.grid(row=0, column=0, padx=(0, 4))
+        self._dec_btn.grid(row=0, column=0, padx=(0, 3))
 
         self._inc_btn = ctk.CTkButton(
             actions_row,
             text="+1",
-            width=32,
+            width=28,
             height=28,
             corner_radius=8,
             fg_color=PALETTE["accent"],
@@ -201,10 +208,25 @@ class AnimeCard(ctk.CTkFrame):
         )
         self._inc_btn.grid(row=0, column=1)
 
+        if self._on_details is not None:
+            self._info_btn = ctk.CTkButton(
+                actions_row,
+                text="Info",
+                width=40,
+                height=28,
+                corner_radius=8,
+                fg_color=PALETTE["accent_soft"],
+                hover_color=PALETTE["nav_hover"],
+                text_color=PALETTE["accent_text"],
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=self._open_details,
+            )
+            self._info_btn.grid(row=0, column=3, padx=(4, 4))
+
         self._edit_btn = ctk.CTkButton(
             actions_row,
             text="Edit",
-            width=46,
+            width=42,
             height=28,
             corner_radius=8,
             fg_color=PALETTE["bg_card_alt"],
@@ -212,15 +234,15 @@ class AnimeCard(ctk.CTkFrame):
             text_color=PALETTE["text_primary"],
             border_width=1,
             border_color=PALETTE["border"],
-            font=ctk.CTkFont(size=12),
+            font=ctk.CTkFont(size=11),
             command=lambda: self._on_edit(self._anime),
         )
-        self._edit_btn.grid(row=0, column=3, padx=(6, 4))
+        self._edit_btn.grid(row=0, column=4, padx=(0, 4))
 
         self._delete_btn = ctk.CTkButton(
             actions_row,
             text="Delete",
-            width=52,
+            width=48,
             height=28,
             corner_radius=8,
             fg_color="transparent",
@@ -228,13 +250,17 @@ class AnimeCard(ctk.CTkFrame):
             text_color=PALETTE["danger"],
             border_width=1,
             border_color=PALETTE["danger"],
-            font=ctk.CTkFont(size=12),
+            font=ctk.CTkFont(size=11),
             command=lambda: self._on_delete(self._anime),
         )
-        self._delete_btn.grid(row=0, column=4)
+        self._delete_btn.grid(row=0, column=5)
 
         self.bind("<Configure>", self._on_card_configure)
         self.update_anime(anime)
+
+    def _open_details(self) -> None:
+        if self._on_details is not None:
+            self._on_details(self._anime)
 
     def _on_card_configure(self, event: object) -> None:
         width = getattr(event, "width", 0)
