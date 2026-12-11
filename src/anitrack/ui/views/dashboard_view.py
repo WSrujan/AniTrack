@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Optional
 
 import customtkinter as ctk
 
@@ -41,6 +41,9 @@ class DashboardView(ctk.CTkScrollableFrame):
         self._on_open_discover = on_open_discover
 
         self._recent_entries: list[Anime] = []
+        self._cards_by_id: dict[int, AnimeCard] = {}
+        self._card_positions: dict[int, tuple[int, int, int, tuple[int, int] | int]] = {}
+        self._empty_state: Optional[EmptyState] = None
         self._current_cols = 0
         self._resize_after_id: str | None = None
 
@@ -164,10 +167,9 @@ class DashboardView(ctk.CTkScrollableFrame):
         self._resize_after_id = self.after(120, self._reflow_if_needed)
 
     def _compute_columns(self) -> int:
-        width = max(self.winfo_width(), 640)
-        if width >= 980:
-            return 2
-        return 1
+        scaling = ctk.ScalingTracker.get_widget_scaling(self)
+        logical_width = max(self.winfo_width() / max(scaling, 0.5), 600)
+        return 2 if logical_width >= 820 else 1
 
     def _reflow_if_needed(self) -> None:
         self._resize_after_id = None
@@ -200,40 +202,71 @@ class DashboardView(ctk.CTkScrollableFrame):
         self._render_recent_cards(self._compute_columns())
 
     def _render_recent_cards(self, cols: int) -> None:
+        cols_changed = cols != self._current_cols
         self._current_cols = cols
-        for child in self._recent_container.winfo_children():
-            child.destroy()
-
-        for col in range(3):
-            self._recent_container.grid_columnconfigure(col, weight=0)
 
         if not self._recent_entries:
-            self._recent_container.grid_columnconfigure(0, weight=1)
-            EmptyState(
-                self._recent_container,
-                title="Your anime library is empty",
-                message="Add an anime manually or browse currently airing and released shows in Discover.",
-                primary_text="+ Add First Anime",
-                on_primary=self._on_add_anime,
-                secondary_text="Browse Airing & Released",
-                on_secondary=self._on_open_discover,
-            ).grid(row=0, column=0, sticky="ew")
+            for card in self._cards_by_id.values():
+                card.destroy()
+            self._cards_by_id.clear()
+            self._card_positions.clear()
+
+            if self._empty_state is None:
+                for col in range(3):
+                    self._recent_container.grid_columnconfigure(col, weight=0, uniform="")
+                self._recent_container.grid_columnconfigure(0, weight=1)
+                self._empty_state = EmptyState(
+                    self._recent_container,
+                    title="Your anime library is empty",
+                    message="Add an anime manually or browse currently airing and released shows in Discover.",
+                    primary_text="+ Add First Anime",
+                    on_primary=self._on_add_anime,
+                    secondary_text="Browse Airing & Released",
+                    on_secondary=self._on_open_discover,
+                )
+                self._empty_state.grid(row=0, column=0, sticky="ew")
             return
 
-        for col in range(cols):
-            self._recent_container.grid_columnconfigure(col, weight=1, uniform="recent_cards")
+        if self._empty_state is not None:
+            self._empty_state.destroy()
+            self._empty_state = None
+
+        if cols_changed or not self._cards_by_id:
+            for col in range(3):
+                self._recent_container.grid_columnconfigure(col, weight=0, uniform="")
+            for col in range(cols):
+                self._recent_container.grid_columnconfigure(col, weight=1, uniform="recent_cards")
+
+        desired_ids = {entry.id for entry in self._recent_entries if entry.id is not None}
+        for stale_id in [aid for aid in self._cards_by_id if aid not in desired_ids]:
+            self._cards_by_id.pop(stale_id).destroy()
+            self._card_positions.pop(stale_id, None)
 
         for idx, anime in enumerate(self._recent_entries):
+            if anime.id is None:
+                continue
             row = idx // cols
             col = idx % cols
-            padx = (0, 8) if cols > 1 and col == 0 else ((8, 0) if cols > 1 and col == cols - 1 else 0)
-            card = AnimeCard(
-                self._recent_container,
-                anime=anime,
-                on_increment=self._on_increment_episode,
-                on_toggle_favorite=self._on_toggle_favorite,
-                on_edit=self._on_edit_anime,
-                on_delete=self._on_delete_anime,
-                compact=True,
+            padx: tuple[int, int] | int = (
+                (0, 8) if cols > 1 and col == 0 else ((8, 0) if cols > 1 and col == cols - 1 else 0)
             )
-            card.grid(row=row, column=col, sticky="ew", padx=padx, pady=(0, 12))
+            pos_key = (cols, row, col, padx)
+
+            card = self._cards_by_id.get(anime.id)
+            if card is None:
+                card = AnimeCard(
+                    self._recent_container,
+                    anime=anime,
+                    on_increment=self._on_increment_episode,
+                    on_toggle_favorite=self._on_toggle_favorite,
+                    on_edit=self._on_edit_anime,
+                    on_delete=self._on_delete_anime,
+                    compact=True,
+                )
+                self._cards_by_id[anime.id] = card
+            else:
+                card.update_anime(anime)
+
+            if self._card_positions.get(anime.id) != pos_key:
+                card.grid(row=row, column=col, sticky="ew", padx=padx, pady=(0, 12))
+                self._card_positions[anime.id] = pos_key

@@ -12,7 +12,7 @@ from anitrack import __app_name__, __version__
 from anitrack.models import Anime, AnimeStatus
 from anitrack.service import AnimeService
 from anitrack.ui.components.dialogs import AnimeFormDialog, ConfirmDeleteDialog
-from anitrack.ui.theme import PALETTE, clear_cover_cache
+from anitrack.ui.theme import PALETTE
 from anitrack.ui.views.dashboard_view import DashboardView
 from anitrack.ui.views.discover_view import DiscoverView
 from anitrack.ui.views.library_view import LibraryView
@@ -27,6 +27,7 @@ class AniTrackApp(ctk.CTk):
         self._service = service
         self._covers_dir = covers_dir
         self._active_view_name = "dashboard"
+        self._dirty_views: set[str] = set()
 
         ctk.set_appearance_mode("Dark")
 
@@ -206,7 +207,9 @@ class AniTrackApp(ctk.CTk):
     def _switch_view(self, view_name: str) -> None:
         self._active_view_name = view_name
         target_view = self._views[view_name]
-        target_view.refresh()
+        if view_name in self._dirty_views or view_name == "discover":
+            self._dirty_views.discard(view_name)
+            target_view.refresh()
         target_view.tkraise()
 
         for key, btn in self._nav_buttons.items():
@@ -229,20 +232,20 @@ class AniTrackApp(ctk.CTk):
         self._theme_switch.configure(text="Dark Theme" if is_dark else "Light Theme")
 
     def _refresh_all_views(self) -> None:
-        self._dashboard_view.refresh()
-        self._library_view.refresh()
-        self._statistics_view.refresh()
-        if self._active_view_name == "discover":
-            self._discover_view.refresh()
+        # Refresh only the active view immediately to avoid hidden-view flicker/redraws.
+        self._views[self._active_view_name].refresh()
+        for name in self._views:
+            if name != self._active_view_name:
+                self._dirty_views.add(name)
 
     def _open_library_with_status(self, status: AnimeStatus) -> None:
         self._library_view.set_status_filter(status)
+        self._dirty_views.discard("library")
         self._switch_view("library")
 
     def _open_add_dialog(self) -> None:
         def submit(payload: dict[str, Any]) -> None:
             self._service.add_anime(**payload)
-            clear_cover_cache()
             self._refresh_all_views()
 
         AnimeFormDialog(self, on_submit=submit)
@@ -254,7 +257,6 @@ class AniTrackApp(ctk.CTk):
 
         def submit(payload: dict[str, Any]) -> None:
             self._service.update_anime(anime_id, **payload)
-            clear_cover_cache()
             self._refresh_all_views()
 
         AnimeFormDialog(self, on_submit=submit, anime=anime)

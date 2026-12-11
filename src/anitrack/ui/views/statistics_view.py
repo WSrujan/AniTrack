@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 import customtkinter as ctk
 
+from anitrack.models import AnimeStatus
 from anitrack.service import AnimeService
 from anitrack.ui.components.empty_state import EmptyState
 from anitrack.ui.components.stat_card import StatCard
@@ -18,6 +21,8 @@ class StatisticsView(ctk.CTkScrollableFrame):
         self._service = service
         self._panel_cols = 2
         self._resize_after_id: str | None = None
+        self._status_widgets: dict[AnimeStatus, tuple[ctk.CTkLabel, ctk.CTkProgressBar]] = {}
+        self._rendered_genres_sig: Optional[tuple] = None
 
         self.grid_columnconfigure(0, weight=1)
 
@@ -109,8 +114,66 @@ class StatisticsView(ctk.CTkScrollableFrame):
         self._genres_panel.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
         self._genres_panel.grid_columnconfigure(0, weight=1)
 
+        self._init_status_panel()
         self.bind("<Configure>", self._on_resize)
         self.refresh()
+
+    def _init_status_panel(self) -> None:
+        """Create the 5 fixed status breakdown rows once for flicker-free updates."""
+        ctk.CTkLabel(
+            self._status_panel,
+            text="Breakdown by Watching Status",
+            font=ctk.CTkFont(size=16, weight="bold"),
+            text_color=PALETTE["text_primary"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 12))
+
+        for idx, status in enumerate(AnimeStatus, start=1):
+            row_frame = ctk.CTkFrame(self._status_panel, fg_color="transparent")
+            row_frame.grid(row=idx, column=0, sticky="ew", padx=18, pady=(0, 12))
+            row_frame.grid_columnconfigure(0, weight=1)
+
+            top_line = ctk.CTkFrame(row_frame, fg_color="transparent")
+            top_line.grid(row=0, column=0, sticky="ew")
+            top_line.grid_columnconfigure(1, weight=1)
+
+            ctk.CTkFrame(
+                top_line,
+                width=10,
+                height=10,
+                corner_radius=5,
+                fg_color=STATUS_COLORS[status],
+            ).grid(row=0, column=0, padx=(0, 8))
+
+            ctk.CTkLabel(
+                top_line,
+                text=status.value,
+                font=ctk.CTkFont(size=13, weight="bold"),
+                text_color=PALETTE["text_primary"],
+                anchor="w",
+            ).grid(row=0, column=1, sticky="w")
+
+            count_lbl = ctk.CTkLabel(
+                top_line,
+                text="0 (0.0%)",
+                font=ctk.CTkFont(size=12),
+                text_color=PALETTE["text_secondary"],
+                anchor="e",
+            )
+            count_lbl.grid(row=0, column=2, sticky="e")
+
+            bar = ctk.CTkProgressBar(
+                row_frame,
+                height=8,
+                corner_radius=4,
+                fg_color=PALETTE["progress_track"],
+                progress_color=STATUS_COLORS[status],
+            )
+            bar.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+            bar.set(0.0)
+            self._status_widgets[status] = (count_lbl, bar)
+
+        ctk.CTkFrame(self._status_panel, height=8, fg_color="transparent").grid(row=10, column=0)
 
     def _on_resize(self, _event: object) -> None:
         if self._resize_after_id is not None:
@@ -119,8 +182,9 @@ class StatisticsView(ctk.CTkScrollableFrame):
 
     def _reflow_panels(self) -> None:
         self._resize_after_id = None
-        width = max(self.winfo_width(), 640)
-        target_cols = 2 if width >= 880 else 1
+        scaling = ctk.ScalingTracker.get_widget_scaling(self)
+        logical_width = max(self.winfo_width() / max(scaling, 0.5), 600)
+        target_cols = 2 if logical_width >= 760 else 1
         if target_cols == self._panel_cols:
             return
         self._panel_cols = target_cols
@@ -158,64 +222,17 @@ class StatisticsView(ctk.CTkScrollableFrame):
         self._render_genres_panel(stats.favorite_genres)
 
     def _render_status_panel(self, breakdown: list) -> None:
-        for child in self._status_panel.winfo_children():
-            child.destroy()
-
-        ctk.CTkLabel(
-            self._status_panel,
-            text="Breakdown by Watching Status",
-            font=ctk.CTkFont(size=16, weight="bold"),
-            text_color=PALETTE["text_primary"],
-            anchor="w",
-        ).grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 12))
-
-        for idx, (status, count, pct) in enumerate(breakdown, start=1):
-            row_frame = ctk.CTkFrame(self._status_panel, fg_color="transparent")
-            row_frame.grid(row=idx, column=0, sticky="ew", padx=18, pady=(0, 12))
-            row_frame.grid_columnconfigure(0, weight=1)
-
-            top_line = ctk.CTkFrame(row_frame, fg_color="transparent")
-            top_line.grid(row=0, column=0, sticky="ew")
-            top_line.grid_columnconfigure(1, weight=1)
-
-            dot = ctk.CTkFrame(
-                top_line,
-                width=10,
-                height=10,
-                corner_radius=5,
-                fg_color=STATUS_COLORS[status],
-            )
-            dot.grid(row=0, column=0, padx=(0, 8))
-
-            ctk.CTkLabel(
-                top_line,
-                text=status.value,
-                font=ctk.CTkFont(size=13, weight="bold"),
-                text_color=PALETTE["text_primary"],
-                anchor="w",
-            ).grid(row=0, column=1, sticky="w")
-
-            ctk.CTkLabel(
-                top_line,
-                text=f"{count} ({pct:.1f}%)",
-                font=ctk.CTkFont(size=12),
-                text_color=PALETTE["text_secondary"],
-                anchor="e",
-            ).grid(row=0, column=2, sticky="e")
-
-            bar = ctk.CTkProgressBar(
-                row_frame,
-                height=8,
-                corner_radius=4,
-                fg_color=PALETTE["progress_track"],
-                progress_color=STATUS_COLORS[status],
-            )
-            bar.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        for status, count, pct in breakdown:
+            lbl, bar = self._status_widgets[status]
+            lbl.configure(text=f"{count} ({pct:.1f}%)")
             bar.set(pct / 100.0)
 
-        ctk.CTkFrame(self._status_panel, height=8, fg_color="transparent").grid(row=10, column=0)
-
     def _render_genres_panel(self, favorite_genres: list[tuple[str, int]]) -> None:
+        sig = tuple(favorite_genres)
+        if sig == self._rendered_genres_sig:
+            return
+        self._rendered_genres_sig = sig
+
         for child in self._genres_panel.winfo_children():
             child.destroy()
 

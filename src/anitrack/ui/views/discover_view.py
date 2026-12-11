@@ -45,8 +45,9 @@ class CatalogCard(ctk.CTkFrame):
         )
         self._item = item
         self._client = catalog_client
-        self._cover_size = (96, 138)
-        self.grid_columnconfigure(1, weight=1)
+        self._cover_size = (92, 132)
+        self._last_wrap_width = 0
+        self.grid_columnconfigure(1, weight=1, minsize=210)
 
         initial_cover = _REMOTE_THUMB_CACHE.get(item.cover_url) or load_cover_ctk_image(
             "", item.title, size=self._cover_size
@@ -57,7 +58,7 @@ class CatalogCard(ctk.CTkFrame):
             image=initial_cover,
             corner_radius=10,
         )
-        self._cover_label.grid(row=0, column=0, rowspan=5, sticky="n", padx=(12, 12), pady=12)
+        self._cover_label.grid(row=0, column=0, rowspan=5, sticky="n", padx=(12, 10), pady=12)
 
         if item.cover_url and item.cover_url not in _REMOTE_THUMB_CACHE:
             threading.Thread(target=self._load_remote_cover, daemon=True).start()
@@ -68,15 +69,16 @@ class CatalogCard(ctk.CTkFrame):
         title_row.grid_columnconfigure(0, weight=1)
 
         display_title = item.title if len(item.title) <= 50 else item.title[:47].rstrip() + "..."
-        ctk.CTkLabel(
+        self._title_label = ctk.CTkLabel(
             title_row,
             text=display_title,
             font=ctk.CTkFont(size=15, weight="bold"),
             text_color=PALETTE["text_primary"],
             anchor="w",
-            wraplength=280,
+            wraplength=200,
             justify="left",
-        ).grid(row=0, column=0, sticky="w")
+        )
+        self._title_label.grid(row=0, column=0, sticky="w")
 
         # Badges & metadata row
         meta_row = ctk.CTkFrame(self, fg_color="transparent")
@@ -90,22 +92,21 @@ class CatalogCard(ctk.CTkFrame):
             fg_color=rel_color,
             text_color="#FFFFFF",
             corner_radius=6,
-            padx=8,
+            padx=7,
             pady=2,
             font=ctk.CTkFont(size=11, weight="bold"),
         ).pack(side="left")
 
-        if existing_status is not None:
-            ctk.CTkLabel(
-                meta_row,
-                text=f"In Library: {existing_status.value}",
-                fg_color=PALETTE["accent_soft"],
-                text_color=PALETTE["accent_text"],
-                corner_radius=6,
-                padx=8,
-                pady=2,
-                font=ctk.CTkFont(size=11, weight="bold"),
-            ).pack(side="left", padx=(6, 0))
+        self._in_lib_badge = ctk.CTkLabel(
+            meta_row,
+            text="",
+            fg_color=PALETTE["accent_soft"],
+            text_color=PALETTE["accent_text"],
+            corner_radius=6,
+            padx=7,
+            pady=2,
+            font=ctk.CTkFont(size=11, weight="bold"),
+        )
 
         meta_parts: list[str] = []
         if item.release_year is not None:
@@ -114,17 +115,17 @@ class CatalogCard(ctk.CTkFrame):
         if item.community_score is not None:
             meta_parts.append(f"★ {item.community_score:.1f}")
 
-        ctk.CTkLabel(
+        self._meta_info_label = ctk.CTkLabel(
             meta_row,
-            text="  •  ".join(meta_parts),
+            text=" • ".join(meta_parts),
             font=ctk.CTkFont(size=11),
             text_color=PALETTE["text_secondary"],
-        ).pack(side="left", padx=(8, 0))
+        )
 
         # Genres
         genres_text = item.genres_text or "No genres listed"
-        if len(genres_text) > 54:
-            genres_text = genres_text[:51].rstrip() + "..."
+        if len(genres_text) > 46:
+            genres_text = genres_text[:43].rstrip() + "..."
         ctk.CTkLabel(
             self,
             text=genres_text,
@@ -134,20 +135,22 @@ class CatalogCard(ctk.CTkFrame):
         ).grid(row=2, column=1, sticky="ew", padx=(0, 12), pady=(0, 4))
 
         # Synopsis
-        ctk.CTkLabel(
+        self._synopsis_label = ctk.CTkLabel(
             self,
             text=item.synopsis,
             font=ctk.CTkFont(size=12),
             text_color=PALETTE["text_secondary"],
             anchor="w",
             justify="left",
-            wraplength=340,
-        ).grid(row=3, column=1, sticky="ew", padx=(0, 12), pady=(0, 8))
+            wraplength=200,
+        )
+        self._synopsis_label.grid(row=3, column=1, sticky="ew", padx=(0, 12), pady=(0, 8))
 
         # Quick add buttons: Watching | Watched | Next to Watch
         actions_row = ctk.CTkFrame(self, fg_color="transparent")
         actions_row.grid(row=4, column=1, sticky="ew", padx=(0, 12), pady=(0, 12))
 
+        self._quick_buttons: dict[AnimeStatus, tuple[str, ctk.CTkButton]] = {}
         quick_options: list[tuple[str, AnimeStatus]] = [
             ("Watching", AnimeStatus.WATCHING),
             ("Watched", AnimeStatus.COMPLETED),
@@ -155,25 +158,57 @@ class CatalogCard(ctk.CTkFrame):
         ]
 
         for idx, (label, target_status) in enumerate(quick_options):
+            btn = ctk.CTkButton(
+                actions_row,
+                text=f"+ {label}",
+                width=0,
+                height=29,
+                corner_radius=8,
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda s=target_status: on_quick_add(item, s),
+            )
+            btn.pack(side="left", padx=(0, 5) if idx < 2 else 0)
+            self._quick_buttons[target_status] = (label, btn)
+
+        self.bind("<Configure>", self._on_card_configure)
+        self.update_existing_status(existing_status)
+
+    def _on_card_configure(self, event: object) -> None:
+        width = getattr(event, "width", 0)
+        if width <= 0:
+            return
+        scaling = ctk.ScalingTracker.get_widget_scaling(self)
+        logical_card_w = width / max(scaling, 0.5)
+        logical_available = max(160, int(logical_card_w - self._cover_size[0] - 56))
+        if abs(logical_available - self._last_wrap_width) >= 6:
+            self._last_wrap_width = logical_available
+            self._title_label.configure(wraplength=logical_available)
+            self._synopsis_label.configure(wraplength=logical_available)
+
+    def update_existing_status(self, existing_status: Optional[AnimeStatus]) -> None:
+        """Update library badge and quick-add button highlights in place."""
+        self._meta_info_label.pack_forget()
+        if existing_status is not None:
+            self._in_lib_badge.configure(text=f"In Library: {existing_status.value}")
+            self._in_lib_badge.pack(side="left", padx=(6, 0))
+        else:
+            self._in_lib_badge.pack_forget()
+        self._meta_info_label.pack(side="left", padx=(6, 0))
+
+        for target_status, (label, btn) in self._quick_buttons.items():
             is_selected = existing_status == target_status
             fg = STATUS_COLORS[target_status] if is_selected else PALETTE["bg_card_alt"]
             hover = STATUS_COLORS[target_status] if is_selected else PALETTE["accent"]
             txt = "#FFFFFF" if is_selected else PALETTE["text_primary"]
             prefix = "✓ " if is_selected else "+ "
-
-            ctk.CTkButton(
-                actions_row,
+            btn.configure(
                 text=f"{prefix}{label}",
-                height=30,
-                corner_radius=8,
                 fg_color=fg,
                 hover_color=hover,
                 text_color=txt,
                 border_width=0 if is_selected else 1,
                 border_color=PALETTE["border"],
-                font=ctk.CTkFont(size=11, weight="bold"),
-                command=lambda s=target_status: on_quick_add(item, s),
-            ).pack(side="left", padx=(0, 6) if idx < 2 else 0)
+            )
 
     def _load_remote_cover(self) -> None:
         pil_img: Optional[Image.Image] = self._client.fetch_image(self._item.cover_url)
@@ -214,6 +249,8 @@ class DiscoverView(ctk.CTkFrame):
         self._on_library_changed = on_library_changed
 
         self._items: list[CatalogItem] = []
+        self._catalog_cards: dict[int, CatalogCard] = {}
+        self._rendered_signature: Optional[tuple] = None
         self._current_page = 1
         self._has_next_page = False
         self._is_loading = False
@@ -453,8 +490,9 @@ class DiscoverView(ctk.CTkFrame):
         self._resize_after_id = self.after(120, self._reflow_if_needed)
 
     def _compute_columns(self) -> int:
-        width = max(self._scroll_area.winfo_width(), 640)
-        return 2 if width >= 920 else 1
+        scaling = ctk.ScalingTracker.get_widget_scaling(self)
+        logical_width = max(self._scroll_area.winfo_width() / max(scaling, 0.5), 600)
+        return 2 if logical_width >= 880 else 1
 
     def _reflow_if_needed(self) -> None:
         self._resize_after_id = None
@@ -518,7 +556,16 @@ class DiscoverView(ctk.CTkFrame):
                 ).start()
 
         self._on_library_changed()
-        self._render_content()
+        self._refresh_card_statuses()
+
+    def _refresh_card_statuses(self) -> None:
+        """Update existing CatalogCard status badges in place without rebuilding the grid."""
+        status_index = self._library_status_index()
+        for item in self._items:
+            card = self._catalog_cards.get(item.external_id)
+            if card is not None and card.winfo_exists():
+                existing = status_index.get(item.title.strip().lower())
+                card.update_existing_status(existing[1] if existing is not None else None)
 
     def _download_and_attach_cover(self, anime_id: int, item: CatalogItem) -> None:
         local_path = self._client.download_cover_to_disk(
@@ -529,67 +576,62 @@ class DiscoverView(ctk.CTkFrame):
         )
         if not local_path:
             return
-        entry = self._service.get_anime(anime_id)
-        if entry is None:
+        if not self._service.attach_cover_image(anime_id, local_path):
             return
-        self._service.update_anime(
-            anime_id,
-            title=entry.title,
-            genre=entry.genre,
-            release_year=entry.release_year,
-            total_episodes=entry.total_episodes,
-            watched_episodes=entry.watched_episodes,
-            status=entry.status,
-            personal_rating=entry.personal_rating,
-            cover_image=local_path,
-            notes=entry.notes,
-            is_favorite=entry.is_favorite,
-        )
         try:
             self.after(0, self._on_library_changed)
         except Exception:
             pass
 
     def _render_content(self) -> None:
+        if self._is_loading or self._error_message or not self._items:
+            self._rendered_signature = None
+            self._catalog_cards.clear()
+            for child in self._scroll_area.winfo_children():
+                child.destroy()
+
+            for col in range(2):
+                self._scroll_area.grid_columnconfigure(col, weight=0, uniform="")
+            self._scroll_area.grid_columnconfigure(0, weight=1)
+
+            if self._is_loading:
+                EmptyState(
+                    self._scroll_area,
+                    title="Loading anime catalog...",
+                    message=f"Fetching {self._category_var.get().lower()} titles.",
+                ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+            elif self._error_message:
+                EmptyState(
+                    self._scroll_area,
+                    title="Unable to load online catalog",
+                    message=self._error_message,
+                    primary_text="Retry",
+                    on_primary=self.load_catalog,
+                ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+            else:
+                EmptyState(
+                    self._scroll_area,
+                    title="No anime found",
+                    message="Try a different search term or switch between Currently Airing and Released Anime.",
+                    primary_text="Reset Search",
+                    on_primary=self._reset_search,
+                ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+            return
+
+        cols = self._compute_columns()
+        self._current_cols = cols
+        signature = (cols, tuple(item.external_id for item in self._items))
+        if signature == self._rendered_signature and self._catalog_cards:
+            self._refresh_card_statuses()
+            return
+
+        self._rendered_signature = signature
+        self._catalog_cards.clear()
         for child in self._scroll_area.winfo_children():
             child.destroy()
 
         for col in range(2):
             self._scroll_area.grid_columnconfigure(col, weight=0, uniform="")
-
-        if self._is_loading:
-            self._scroll_area.grid_columnconfigure(0, weight=1)
-            EmptyState(
-                self._scroll_area,
-                title="Loading anime catalog...",
-                message=f"Fetching {self._category_var.get().lower()} titles.",
-            ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
-            return
-
-        if self._error_message:
-            self._scroll_area.grid_columnconfigure(0, weight=1)
-            EmptyState(
-                self._scroll_area,
-                title="Unable to load online catalog",
-                message=self._error_message,
-                primary_text="Retry",
-                on_primary=self.load_catalog,
-            ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
-            return
-
-        if not self._items:
-            self._scroll_area.grid_columnconfigure(0, weight=1)
-            EmptyState(
-                self._scroll_area,
-                title="No anime found",
-                message="Try a different search term or switch between Currently Airing and Released Anime.",
-                primary_text="Reset Search",
-                on_primary=self._reset_search,
-            ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
-            return
-
-        cols = self._compute_columns()
-        self._current_cols = cols
         for col in range(cols):
             self._scroll_area.grid_columnconfigure(col, weight=1, uniform="catalog_cards")
 
@@ -608,6 +650,7 @@ class DiscoverView(ctk.CTkFrame):
                 on_quick_add=self._handle_quick_add,
             )
             card.grid(row=row, column=col, sticky="nsew", padx=6, pady=(0, 12))
+            self._catalog_cards[item.external_id] = card
 
     def _reset_search(self) -> None:
         self._search_var.set("")

@@ -81,6 +81,9 @@ def _create_placeholder_image(title: str, size: tuple[int, int]) -> Image.Image:
     return img
 
 
+MAX_LOCAL_COVER_BYTES = 15 * 1024 * 1024  # 15 MiB limit for local cover files
+
+
 def load_cover_ctk_image(
     cover_path: str,
     title: str,
@@ -93,14 +96,14 @@ def load_cover_ctk_image(
         return _COVER_CACHE[cache_key]
 
     pil_img: Image.Image | None = None
-    if normalized:
+    if normalized and "\x00" not in normalized:
         path = Path(normalized)
-        if path.is_file():
-            try:
+        try:
+            if path.is_file() and path.stat().st_size <= MAX_LOCAL_COVER_BYTES:
                 with Image.open(path) as loaded:
                     pil_img = loaded.convert("RGB").resize(size, Image.Resampling.LANCZOS)
-            except (OSError, UnidentifiedImageError, ValueError):
-                pil_img = None
+        except (OSError, UnidentifiedImageError, Image.DecompressionBombError, ValueError):
+            pil_img = None
 
     if pil_img is None:
         pil_img = _create_placeholder_image(title, size)

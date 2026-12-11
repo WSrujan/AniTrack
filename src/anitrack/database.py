@@ -37,10 +37,15 @@ class AnimeDatabase:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def _escape_like(value: str) -> str:
+        """Escape SQL LIKE wildcards so user text matches literally."""
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         """Yield a configured SQLite connection that commits or rolls back safely."""
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA foreign_keys = ON;")
@@ -55,6 +60,7 @@ class AnimeDatabase:
     def initialize(self) -> None:
         """Create required database tables and indexes if they do not exist."""
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS anime (
@@ -64,7 +70,8 @@ class AnimeDatabase:
                     release_year INTEGER,
                     total_episodes INTEGER,
                     watched_episodes INTEGER NOT NULL DEFAULT 0,
-                    status TEXT NOT NULL DEFAULT 'Planned',
+                    status TEXT NOT NULL DEFAULT 'Planned'
+                        CHECK (status IN ('Watching', 'Completed', 'Planned', 'On Hold', 'Dropped')),
                     personal_rating REAL,
                     cover_image TEXT NOT NULL DEFAULT '',
                     notes TEXT NOT NULL DEFAULT '',
@@ -162,8 +169,8 @@ class AnimeDatabase:
 
         clean_query = search_query.strip()
         if clean_query:
-            pattern = f"%{clean_query}%"
-            clauses.append("(title LIKE ? OR genre LIKE ? OR notes LIKE ?)")
+            pattern = f"%{self._escape_like(clean_query)}%"
+            clauses.append("(title LIKE ? ESCAPE '\\' OR genre LIKE ? ESCAPE '\\' OR notes LIKE ? ESCAPE '\\')")
             params.extend([pattern, pattern, pattern])
 
         if status is not None:
@@ -172,8 +179,8 @@ class AnimeDatabase:
 
         clean_genre = genre.strip()
         if clean_genre and clean_genre.lower() != "all":
-            clauses.append("LOWER(genre) LIKE ?")
-            params.append(f"%{clean_genre.lower()}%")
+            clauses.append("LOWER(genre) LIKE ? ESCAPE '\\'")
+            params.append(f"%{self._escape_like(clean_genre.lower())}%")
 
         if favorites_only:
             clauses.append("is_favorite = 1")
@@ -231,6 +238,19 @@ class AnimeDatabase:
         if updated is None:  # pragma: no cover - defensive guard
             raise RuntimeError("Failed to reload updated anime record.")
         return updated
+
+    def update_cover_image_if_empty(self, anime_id: int, cover_image: str) -> bool:
+        """Atomically attach a downloaded cover path if none is currently set."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE anime
+                SET cover_image = ?
+                WHERE id = ? AND cover_image = '';
+                """,
+                (cover_image, anime_id),
+            )
+            return cursor.rowcount > 0
 
     def delete_anime(self, anime_id: int) -> bool:
         """Delete an anime record by ID. Return True if a row was removed."""

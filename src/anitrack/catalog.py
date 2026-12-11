@@ -6,9 +6,11 @@ Uses AniList's public GraphQL endpoint without requiring an API key.
 from __future__ import annotations
 
 import html
+import ipaddress
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from enum import Enum
@@ -20,9 +22,61 @@ from PIL import Image, UnidentifiedImageError
 
 ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 USER_AGENT = "AniTrack/1.0 (+https://github.com/WSrujan/AniTrack)"
+MAX_JSON_BYTES = 2 * 1024 * 1024  # 2 MiB upper bound on API responses
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MiB upper bound on remote cover images
+MAX_SEARCH_LENGTH = 120
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+
+
+def is_safe_https_url(url: str) -> bool:
+    """Validate that a remote URL uses HTTPS and does not target local/private hosts."""
+    if not url or any(ch.isspace() for ch in url):
+        return False
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname or hostname in {"localhost", "localhost.localdomain"}:
+        return False
+    try:
+        ip = ipaddress.ip_address(hostname)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+class _SafeHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Rejects HTTP redirects to non-HTTPS or private/loopback addresses."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> Optional[urllib.request.Request]:
+        if not is_safe_https_url(newurl):
+            raise urllib.error.URLError("Blocked unsafe redirect target.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeHTTPSRedirectHandler())
+
+
+def _read_bounded(response: Any, max_bytes: int) -> bytes:
+    """Read up to `max_bytes` from an HTTP response, raising ValueError if exceeded."""
+    data = response.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"Remote response exceeded {max_bytes} bytes limit.")
+    return bytes(data)
 
 
 class CatalogCategory(str, Enum):
@@ -170,7 +224,8 @@ def parse_anilist_media(item: dict[str, Any]) -> CatalogItem:
     total_episodes = int(raw_episodes) if isinstance(raw_episodes, int) and raw_episodes > 0 else None
 
     cover_obj = item.get("coverImage") or {}
-    cover_url = str(cover_obj.get("large") or "").strip()
+    raw_cover_url = str(cover_obj.get("large") or "").strip()
+    cover_url = raw_cover_url if is_safe_https_url(raw_cover_url) else ""
 
     genres = [str(g).strip() for g in (item.get("genres") or []) if str(g).strip()]
 
@@ -191,6 +246,8 @@ class AnimeCatalogClient:
     """Fetches currently airing and released anime from AniList GraphQL."""
 
     def __init__(self, endpoint: str = ANILIST_GRAPHQL_URL, timeout: float = 12.0) -> None:
+        if not is_safe_https_url(endpoint):
+            raise ValueError("Catalog endpoint must be a valid public HTTPS URL.")
         self.endpoint = endpoint
         self.timeout = timeout
 
@@ -207,13 +264,14 @@ class AnimeCatalogClient:
 
         Returns `(items, has_next_page)`.
         """
-        clean_search = search_query.strip()
+        clean_search = " ".join(search_query.strip().split())[:MAX_SEARCH_LENGTH]
         sort_list = list(_SORT_MAPPING.get(sort_by, ["POPULARITY_DESC"]))
         if clean_search and "SEARCH_MATCH" not in sort_list:
             sort_list = ["SEARCH_MATCH", *sort_list]
 
+        bounded_page = max(1, min(page, 1000))
         variables: dict[str, Any] = {
-            "page": max(1, page),
+            "page": bounded_page,
             "perPage": max(1, min(per_page, 30)),
             "status": _STATUS_MAPPING[category],
             "sort": sort_list,
@@ -234,13 +292,14 @@ class AnimeCatalogClient:
         )
 
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                raw_body = response.read().decode("utf-8")
+            with _SAFE_OPENER.open(request, timeout=self.timeout) as response:
+                raw_bytes = _read_bounded(response, MAX_JSON_BYTES)
+                raw_body = raw_bytes.decode("utf-8")
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
                 raise CatalogError("Catalog service is temporarily rate-limited. Please wait a moment and retry.") from exc
             raise CatalogError(f"Catalog service returned HTTP {exc.code}.") from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             raise CatalogError(
                 "Could not reach the anime catalog. Check your internet connection and try again."
             ) from exc
@@ -264,15 +323,22 @@ class AnimeCatalogClient:
 
     def fetch_image(self, url: str) -> Optional[Image.Image]:
         """Download and decode a remote cover image into a PIL Image, or None on error."""
-        if not url:
+        if not is_safe_https_url(url):
             return None
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                raw_bytes = response.read()
+            with _SAFE_OPENER.open(request, timeout=self.timeout) as response:
+                raw_bytes = _read_bounded(response, MAX_IMAGE_BYTES)
             with Image.open(BytesIO(raw_bytes)) as img:
                 return img.convert("RGB")
-        except (urllib.error.URLError, TimeoutError, OSError, UnidentifiedImageError, ValueError):
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            UnidentifiedImageError,
+            Image.DecompressionBombError,
+            ValueError,
+        ):
             return None
 
     def download_cover_to_disk(
@@ -284,11 +350,13 @@ class AnimeCatalogClient:
         title: str,
     ) -> str:
         """Download and save a cover image locally for offline library use."""
-        if not cover_url:
+        if not is_safe_https_url(cover_url):
             return ""
         covers_dir.mkdir(parents=True, exist_ok=True)
         slug = _SAFE_FILENAME_RE.sub("_", title.lower()).strip("_")[:40] or "anime"
-        target_path = covers_dir / f"{external_id}_{slug}.jpg"
+        target_path = (covers_dir / f"{int(external_id)}_{slug}.jpg").resolve()
+        if not target_path.is_relative_to(covers_dir.resolve()):
+            return ""
         if target_path.is_file():
             return str(target_path)
 

@@ -19,7 +19,9 @@ from anitrack.catalog import (  # noqa: E402
     CatalogCategory,
     CatalogError,
     CatalogSort,
+    MAX_JSON_BYTES,
     clean_synopsis,
+    is_safe_https_url,
     parse_anilist_media,
 )
 
@@ -28,8 +30,8 @@ class _FakeHTTPResponse:
     def __init__(self, payload: dict) -> None:
         self._bytes = json.dumps(payload).encode("utf-8")
 
-    def read(self) -> bytes:
-        return self._bytes
+    def read(self, amt: int = -1) -> bytes:
+        return self._bytes if amt < 0 else self._bytes[:amt]
 
     def __enter__(self) -> _FakeHTTPResponse:
         return self
@@ -112,7 +114,7 @@ class TestCatalogClient(unittest.TestCase):
             }
         }
 
-        with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(fake_payload)):
+        with patch("anitrack.catalog._SAFE_OPENER.open", return_value=_FakeHTTPResponse(fake_payload)):
             items, has_next = client.fetch_anime(
                 category=CatalogCategory.AIRING,
                 search_query="Test",
@@ -125,7 +127,7 @@ class TestCatalogClient(unittest.TestCase):
         self.assertEqual(items[0].title, "Test Show")
         self.assertEqual(items[0].release_status, "Currently Airing")
 
-        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        with patch("anitrack.catalog._SAFE_OPENER.open", side_effect=urllib.error.URLError("offline")):
             with self.assertRaises(CatalogError):
                 client.fetch_anime(category=CatalogCategory.RELEASED)
 
@@ -136,10 +138,46 @@ class TestCatalogClient(unittest.TestCase):
             hdrs=None,
             fp=BytesIO(b""),
         )
-        with patch("urllib.request.urlopen", side_effect=http_429):
+        with patch("anitrack.catalog._SAFE_OPENER.open", side_effect=http_429):
             with self.assertRaises(CatalogError) as ctx:
                 client.fetch_anime(category=CatalogCategory.RELEASED)
             self.assertIn("rate-limited", str(ctx.exception).lower())
+
+    def test_security_url_validation_and_size_bounds(self) -> None:
+        self.assertTrue(is_safe_https_url("https://s4.anilist.co/cover.jpg"))
+        for unsafe in (
+            "",
+            "http://s4.anilist.co/cover.jpg",
+            "file:///C:/Windows/win.ini",
+            "ftp://example.com/file.jpg",
+            "https://localhost/api",
+            "https://127.0.0.1/api",
+            "https://169.254.169.254/latest/meta-data",
+            "https://192.168.1.10/cover.jpg",
+            "https://user:secret@example.com/cover.jpg",
+        ):
+            self.assertFalse(is_safe_https_url(unsafe), f"Expected unsafe URL rejected: {unsafe}")
+
+        with self.assertRaises(ValueError):
+            AnimeCatalogClient(endpoint="http://graphql.anilist.co")
+
+        parsed = parse_anilist_media(
+            {
+                "id": 999,
+                "title": {"english": "Unsafe Cover"},
+                "coverImage": {"large": "file:///etc/passwd"},
+            }
+        )
+        self.assertEqual(parsed.cover_url, "")
+
+        # Oversized API payload must be rejected
+        oversized_resp = BytesIO(b"x" * (MAX_JSON_BYTES + 10))
+        oversized_resp.__enter__ = lambda: oversized_resp  # type: ignore[method-assign]
+        oversized_resp.__exit__ = lambda *_a: None  # type: ignore[method-assign]
+        client = AnimeCatalogClient()
+        with patch("anitrack.catalog._SAFE_OPENER.open", return_value=oversized_resp):
+            with self.assertRaises(CatalogError):
+                client.fetch_anime(category=CatalogCategory.AIRING)
 
 
 if __name__ == "__main__":

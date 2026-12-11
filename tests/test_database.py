@@ -92,13 +92,27 @@ class TestAnimeDatabase(unittest.TestCase):
         with self.assertRaises(LookupError):
             self.db.update_anime(Anime(id=99999, title="Missing"))
 
-    def test_parameterized_queries_resist_sql_injection(self) -> None:
+    def test_parameterized_queries_resist_sql_injection_and_escape_like(self) -> None:
         malicious = "Naruto'); DROP TABLE anime; --"
         saved = self.db.insert_anime(Anime(title=malicious, genre="Action"))
-        self.assertEqual(self.db.count_anime(), 1)
+        self.db.insert_anime(Anime(title="100% Pure Anime", genre="Slice of Life"))
+        self.assertEqual(self.db.count_anime(), 2)
         results = self.db.list_anime(search_query="DROP TABLE")
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0].id, saved.id)
+
+        # Literal '%' in search query should not match every row
+        pct_results = self.db.list_anime(search_query="%")
+        self.assertEqual([a.title for a in pct_results], ["100% Pure Anime"])
+
+    def test_atomic_attach_cover_only_when_empty(self) -> None:
+        saved = self.db.insert_anime(Anime(title="Test Cover", cover_image=""))
+        assert saved.id is not None
+        self.assertTrue(self.db.update_cover_image_if_empty(saved.id, "covers/a.jpg"))
+        self.assertFalse(self.db.update_cover_image_if_empty(saved.id, "covers/b.jpg"))
+        reloaded = self.db.get_anime(saved.id)
+        assert reloaded is not None
+        self.assertEqual(reloaded.cover_image, "covers/a.jpg")
 
     def test_filtering_and_sorting_modes(self) -> None:
         self.db.insert_anime(

@@ -122,14 +122,29 @@ MIN_YEAR = 1917
 MAX_YEAR = 2100
 MAX_EPISODES = 10000
 MAX_TITLE_LENGTH = 200
+MAX_GENRE_LENGTH = 200
 MAX_NOTES_LENGTH = 2000
+MAX_COVER_PATH_LENGTH = 500
+
+
+def sanitize_text(value: str, *, allow_newlines: bool = False) -> str:
+    """Remove null bytes and unsafe control characters from user input."""
+    cleaned_chars: list[str] = []
+    for ch in value:
+        if ch == "\x00":
+            continue
+        if ord(ch) < 32 and not (allow_newlines and ch in ("\n", "\r", "\t")):
+            continue
+        cleaned_chars.append(ch)
+    return "".join(cleaned_chars)
 
 
 def normalize_genres(raw_genre: str) -> str:
     """Normalize a comma-separated genre string while preserving order and uniqueness."""
+    safe_raw = sanitize_text(raw_genre)
     seen: set[str] = set()
     cleaned: list[str] = []
-    for item in raw_genre.split(","):
+    for item in safe_raw.split(","):
         genre = " ".join(item.strip().split())
         if genre and genre.lower() not in seen:
             seen.add(genre.lower())
@@ -185,13 +200,15 @@ def validate_anime_data(
     is_favorite: bool = False,
 ) -> Anime:
     """Validate and normalize raw user input into a clean Anime instance."""
-    clean_title = " ".join(title.strip().split())
+    clean_title = " ".join(sanitize_text(title).strip().split())
     if not clean_title:
         raise ValidationError("Title is required.")
     if len(clean_title) > MAX_TITLE_LENGTH:
         raise ValidationError(f"Title cannot exceed {MAX_TITLE_LENGTH} characters.")
 
     clean_genre = normalize_genres(genre)
+    if len(clean_genre) > MAX_GENRE_LENGTH:
+        raise ValidationError(f"Genres cannot exceed {MAX_GENRE_LENGTH} characters.")
 
     parsed_year = parse_optional_int(release_year, "Release year")
     if parsed_year is not None and not (MIN_YEAR <= parsed_year <= MAX_YEAR):
@@ -224,11 +241,15 @@ def validate_anime_data(
             raise ValidationError("Personal rating must be between 0.0 and 10.0.")
         parsed_rating = round(parsed_rating, 1)
 
-    clean_notes = notes.strip()
+    clean_notes = sanitize_text(notes, allow_newlines=True).strip()
     if len(clean_notes) > MAX_NOTES_LENGTH:
         raise ValidationError(f"Notes cannot exceed {MAX_NOTES_LENGTH} characters.")
 
-    clean_cover = cover_image.strip()
+    if "\x00" in cover_image:
+        raise ValidationError("Cover image path contains invalid characters.")
+    clean_cover = sanitize_text(cover_image).strip()
+    if len(clean_cover) > MAX_COVER_PATH_LENGTH:
+        raise ValidationError(f"Cover image path cannot exceed {MAX_COVER_PATH_LENGTH} characters.")
 
     return Anime(
         title=clean_title,

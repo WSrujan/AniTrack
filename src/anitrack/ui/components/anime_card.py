@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Optional
 
 import customtkinter as ctk
 
@@ -11,7 +11,7 @@ from anitrack.ui.theme import PALETTE, STATUS_COLORS, load_cover_ctk_image
 
 
 class AnimeCard(ctk.CTkFrame):
-    """Card widget representing a single anime entry in the Library or Dashboard."""
+    """Card widget representing a single anime entry with flicker-free in-place updates."""
 
     def __init__(
         self,
@@ -32,188 +32,169 @@ class AnimeCard(ctk.CTkFrame):
             corner_radius=14,
         )
         self._anime = anime
-        self.grid_columnconfigure(1, weight=1)
+        self._on_increment = on_increment
+        self._on_toggle_favorite = on_toggle_favorite
+        self._on_edit = on_edit
+        self._on_delete = on_delete
+        self._cover_size = (84, 120) if compact else (96, 136)
+        self._cover_key: Optional[tuple[str, str]] = None
+        self._last_wrap_width = 0
 
-        cover_size = (88, 124) if compact else (104, 148)
-        cover_image = load_cover_ctk_image(anime.cover_image, anime.title, size=cover_size)
+        self.grid_columnconfigure(1, weight=1, minsize=190)
 
-        cover_label = ctk.CTkLabel(
+        self._cover_label = ctk.CTkLabel(
             self,
             text="",
-            image=cover_image,
             corner_radius=10,
         )
-        cover_label.grid(row=0, column=0, rowspan=5, sticky="n", padx=(12, 12), pady=12)
+        self._cover_label.grid(row=0, column=0, rowspan=5, sticky="n", padx=(12, 10), pady=12)
 
-        # Right content column
+        # Header row: Title + Favorite button
         header_row = ctk.CTkFrame(self, fg_color="transparent")
         header_row.grid(row=0, column=1, sticky="ew", padx=(0, 12), pady=(12, 2))
         header_row.grid_columnconfigure(0, weight=1)
 
-        display_title = anime.title if len(anime.title) <= 48 else anime.title[:45].rstrip() + "..."
-        ctk.CTkLabel(
+        self._title_label = ctk.CTkLabel(
             header_row,
-            text=display_title,
+            text="",
             font=ctk.CTkFont(size=15, weight="bold"),
             text_color=PALETTE["text_primary"],
             anchor="w",
-            wraplength=220,
+            wraplength=180,
             justify="left",
-        ).grid(row=0, column=0, sticky="w")
+        )
+        self._title_label.grid(row=0, column=0, sticky="w")
 
-        fav_text = "♥" if anime.is_favorite else "♡"
-        fav_color = PALETTE["favorite_on"] if anime.is_favorite else PALETTE["favorite_off"]
-        if anime.id is not None:
-            anime_id = anime.id
-            ctk.CTkButton(
-                header_row,
-                text=fav_text,
-                width=30,
-                height=28,
-                corner_radius=8,
-                fg_color="transparent",
-                hover_color=PALETTE["bg_card_alt"],
-                text_color=fav_color,
-                font=ctk.CTkFont(size=17, weight="bold"),
-                command=lambda: on_toggle_favorite(anime_id),
-            ).grid(row=0, column=1, sticky="e", padx=(4, 0))
+        self._fav_btn = ctk.CTkButton(
+            header_row,
+            text="♡",
+            width=28,
+            height=28,
+            corner_radius=8,
+            fg_color="transparent",
+            hover_color=PALETTE["bg_card_alt"],
+            text_color=PALETTE["favorite_off"],
+            font=ctk.CTkFont(size=17, weight="bold"),
+            command=self._handle_favorite_click,
+        )
+        self._fav_btn.grid(row=0, column=1, sticky="ne", padx=(4, 0))
 
-        # Status badge + Year + Rating row
+        # Status badge + Ongoing badge + Year/Rating row
         meta_row = ctk.CTkFrame(self, fg_color="transparent")
         meta_row.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=(2, 4))
 
-        status_color = STATUS_COLORS[anime.status]
-        ctk.CTkLabel(
+        self._status_badge = ctk.CTkLabel(
             meta_row,
-            text=anime.status.value,
-            fg_color=status_color,
+            text="",
             text_color="#FFFFFF",
             corner_radius=6,
-            padx=8,
+            padx=7,
             pady=2,
             font=ctk.CTkFont(size=11, weight="bold"),
-        ).pack(side="left")
+        )
+        self._status_badge.pack(side="left")
 
-        if anime.is_ongoing:
-            ctk.CTkLabel(
-                meta_row,
-                text="Ongoing",
-                fg_color=PALETTE["accent_soft"],
-                text_color=PALETTE["accent_text"],
-                corner_radius=6,
-                padx=7,
-                pady=2,
-                font=ctk.CTkFont(size=11, weight="bold"),
-            ).pack(side="left", padx=(6, 0))
-
-        meta_parts: list[str] = []
-        if anime.release_year is not None:
-            meta_parts.append(str(anime.release_year))
-        if anime.personal_rating is not None:
-            meta_parts.append(f"★ {anime.personal_rating:.1f}")
-        else:
-            meta_parts.append("Unrated")
-
-        ctk.CTkLabel(
+        self._ongoing_badge = ctk.CTkLabel(
             meta_row,
-            text="  •  ".join(meta_parts),
-            font=ctk.CTkFont(size=12),
+            text="Ongoing",
+            fg_color=PALETTE["accent_soft"],
+            text_color=PALETTE["accent_text"],
+            corner_radius=6,
+            padx=6,
+            pady=2,
+            font=ctk.CTkFont(size=11, weight="bold"),
+        )
+
+        self._meta_label = ctk.CTkLabel(
+            meta_row,
+            text="",
+            font=ctk.CTkFont(size=11),
             text_color=PALETTE["text_secondary"],
-        ).pack(side="left", padx=(8, 0))
+            anchor="w",
+        )
+        self._meta_label.pack(side="left", padx=(6, 0))
 
         # Genre line
-        genre_text = anime.genre if anime.genre else "No genres tagged"
-        if len(genre_text) > 42:
-            genre_text = genre_text[:39].rstrip() + "..."
-        ctk.CTkLabel(
+        self._genre_label = ctk.CTkLabel(
             self,
-            text=genre_text,
+            text="",
             font=ctk.CTkFont(size=12),
             text_color=PALETTE["text_muted"],
             anchor="w",
-        ).grid(row=2, column=1, sticky="ew", padx=(0, 12), pady=(0, 4))
+            justify="left",
+            wraplength=180,
+        )
+        self._genre_label.grid(row=2, column=1, sticky="ew", padx=(0, 12), pady=(0, 4))
 
         # Progress bar & episode count
         progress_frame = ctk.CTkFrame(self, fg_color="transparent")
         progress_frame.grid(row=3, column=1, sticky="ew", padx=(0, 12), pady=(2, 4))
         progress_frame.grid_columnconfigure(0, weight=1)
 
-        pct_label = f"{anime.progress_percent}%" if anime.progress_percent is not None else "Ongoing"
-        ctk.CTkLabel(
+        self._ep_label = ctk.CTkLabel(
             progress_frame,
-            text=anime.episodes_display,
+            text="",
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color=PALETTE["text_primary"],
             anchor="w",
-        ).grid(row=0, column=0, sticky="w")
+        )
+        self._ep_label.grid(row=0, column=0, sticky="w")
 
-        ctk.CTkLabel(
+        self._pct_label = ctk.CTkLabel(
             progress_frame,
-            text=pct_label,
+            text="",
             font=ctk.CTkFont(size=11),
             text_color=PALETTE["accent_text"],
             anchor="e",
-        ).grid(row=0, column=1, sticky="e")
+        )
+        self._pct_label.grid(row=0, column=1, sticky="e")
 
-        progress_bar = ctk.CTkProgressBar(
+        self._progress_bar = ctk.CTkProgressBar(
             progress_frame,
             height=8,
             corner_radius=4,
             fg_color=PALETTE["progress_track"],
-            progress_color=status_color if anime.progress_ratio is not None else PALETTE["accent"],
         )
-        progress_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self._progress_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
 
-        if anime.progress_ratio is not None:
-            progress_bar.set(anime.progress_ratio)
-        else:
-            # Show a subtle ongoing indicator scaled smoothly without claiming completion.
-            ongoing_fill = 0.25 if anime.watched_episodes == 0 else min(0.85, 0.3 + (anime.watched_episodes % 12) * 0.05)
-            progress_bar.set(ongoing_fill)
-
-        # Quick action controls row
+        # Quick action controls row (sized to fit comfortably without clipping)
         actions_row = ctk.CTkFrame(self, fg_color="transparent")
         actions_row.grid(row=4, column=1, sticky="ew", padx=(0, 12), pady=(4, 12))
         actions_row.grid_columnconfigure(2, weight=1)
 
-        if anime.id is not None:
-            anime_id = anime.id
-            can_dec = anime.watched_episodes > 0
-            can_inc = anime.total_episodes is None or anime.watched_episodes < anime.total_episodes
+        self._dec_btn = ctk.CTkButton(
+            actions_row,
+            text="−1",
+            width=32,
+            height=28,
+            corner_radius=8,
+            fg_color=PALETTE["bg_card_alt"],
+            hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_primary"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=lambda: self._handle_increment(-1),
+        )
+        self._dec_btn.grid(row=0, column=0, padx=(0, 4))
 
-            ctk.CTkButton(
-                actions_row,
-                text="−1",
-                width=36,
-                height=28,
-                corner_radius=8,
-                state="normal" if can_dec else "disabled",
-                fg_color=PALETTE["bg_card_alt"],
-                hover_color=PALETTE["nav_hover"],
-                text_color=PALETTE["text_primary"],
-                border_width=1,
-                border_color=PALETTE["border"],
-                font=ctk.CTkFont(size=12, weight="bold"),
-                command=lambda: on_increment(anime_id, -1),
-            ).grid(row=0, column=0, padx=(0, 6))
+        self._inc_btn = ctk.CTkButton(
+            actions_row,
+            text="+1",
+            width=32,
+            height=28,
+            corner_radius=8,
+            fg_color=PALETTE["accent"],
+            hover_color=PALETTE["accent_hover"],
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=lambda: self._handle_increment(1),
+        )
+        self._inc_btn.grid(row=0, column=1)
 
-            ctk.CTkButton(
-                actions_row,
-                text="+1",
-                width=36,
-                height=28,
-                corner_radius=8,
-                state="normal" if can_inc else "disabled",
-                fg_color=PALETTE["accent"],
-                hover_color=PALETTE["accent_hover"],
-                font=ctk.CTkFont(size=12, weight="bold"),
-                command=lambda: on_increment(anime_id, 1),
-            ).grid(row=0, column=1)
-
-        ctk.CTkButton(
+        self._edit_btn = ctk.CTkButton(
             actions_row,
             text="Edit",
-            width=54,
+            width=46,
             height=28,
             corner_radius=8,
             fg_color=PALETTE["bg_card_alt"],
@@ -222,13 +203,14 @@ class AnimeCard(ctk.CTkFrame):
             border_width=1,
             border_color=PALETTE["border"],
             font=ctk.CTkFont(size=12),
-            command=lambda: on_edit(anime),
-        ).grid(row=0, column=3, padx=(6, 6))
+            command=lambda: self._on_edit(self._anime),
+        )
+        self._edit_btn.grid(row=0, column=3, padx=(6, 4))
 
-        ctk.CTkButton(
+        self._delete_btn = ctk.CTkButton(
             actions_row,
             text="Delete",
-            width=60,
+            width=52,
             height=28,
             corner_radius=8,
             fg_color="transparent",
@@ -237,5 +219,91 @@ class AnimeCard(ctk.CTkFrame):
             border_width=1,
             border_color=PALETTE["danger"],
             font=ctk.CTkFont(size=12),
-            command=lambda: on_delete(anime),
-        ).grid(row=0, column=4)
+            command=lambda: self._on_delete(self._anime),
+        )
+        self._delete_btn.grid(row=0, column=4)
+
+        self.bind("<Configure>", self._on_card_configure)
+        self.update_anime(anime)
+
+    def _on_card_configure(self, event: object) -> None:
+        width = getattr(event, "width", 0)
+        if width <= 0:
+            return
+        scaling = ctk.ScalingTracker.get_widget_scaling(self)
+        logical_card_w = width / max(scaling, 0.5)
+        logical_right_w = max(130, int(logical_card_w - self._cover_size[0] - 80))
+        if abs(logical_right_w - self._last_wrap_width) >= 6:
+            self._last_wrap_width = logical_right_w
+            self._title_label.configure(wraplength=logical_right_w)
+            self._genre_label.configure(wraplength=logical_right_w + 26)
+
+    def _handle_favorite_click(self) -> None:
+        if self._anime.id is not None:
+            self._on_toggle_favorite(self._anime.id)
+
+    def _handle_increment(self, delta: int) -> None:
+        if self._anime.id is not None:
+            self._on_increment(self._anime.id, delta)
+
+    def update_anime(self, anime: Anime) -> None:
+        """Update all card fields in place without destroying or recreating widgets."""
+        self._anime = anime
+
+        new_cover_key = (anime.cover_image, anime.title)
+        if new_cover_key != self._cover_key:
+            self._cover_key = new_cover_key
+            cover_image = load_cover_ctk_image(anime.cover_image, anime.title, size=self._cover_size)
+            self._cover_label.configure(image=cover_image)
+
+        display_title = anime.title if len(anime.title) <= 46 else anime.title[:43].rstrip() + "..."
+        self._title_label.configure(text=display_title)
+
+        fav_text = "♥" if anime.is_favorite else "♡"
+        fav_color = PALETTE["favorite_on"] if anime.is_favorite else PALETTE["favorite_off"]
+        self._fav_btn.configure(text=fav_text, text_color=fav_color)
+
+        status_color = STATUS_COLORS[anime.status]
+        self._status_badge.configure(text=anime.status.value, fg_color=status_color)
+
+        # Keep meta row compact so it never forces column 1 wider than the card
+        self._meta_label.pack_forget()
+        if anime.is_ongoing:
+            self._ongoing_badge.pack(side="left", padx=(5, 0))
+        else:
+            self._ongoing_badge.pack_forget()
+
+        meta_parts: list[str] = []
+        if anime.release_year is not None:
+            meta_parts.append(str(anime.release_year))
+        if anime.personal_rating is not None:
+            meta_parts.append(f"★ {anime.personal_rating:.1f}")
+        elif not anime.is_ongoing:
+            meta_parts.append("Unrated")
+        self._meta_label.configure(text=" • ".join(meta_parts))
+        if meta_parts:
+            self._meta_label.pack(side="left", padx=(6, 0))
+
+        genre_text = anime.genre if anime.genre else "No genres tagged"
+        if len(genre_text) > 36:
+            genre_text = genre_text[:33].rstrip() + "..."
+        self._genre_label.configure(text=genre_text)
+
+        pct_label = f"{anime.progress_percent}%" if anime.progress_percent is not None else "Ongoing"
+        self._ep_label.configure(text=anime.episodes_display)
+        self._pct_label.configure(text=pct_label)
+        self._progress_bar.configure(
+            progress_color=status_color if anime.progress_ratio is not None else PALETTE["accent"]
+        )
+        if anime.progress_ratio is not None:
+            self._progress_bar.set(anime.progress_ratio)
+        else:
+            ongoing_fill = 0.25 if anime.watched_episodes == 0 else min(0.85, 0.3 + (anime.watched_episodes % 12) * 0.05)
+            self._progress_bar.set(ongoing_fill)
+
+        can_dec = anime.id is not None and anime.watched_episodes > 0
+        can_inc = anime.id is not None and (
+            anime.total_episodes is None or anime.watched_episodes < anime.total_episodes
+        )
+        self._dec_btn.configure(state="normal" if can_dec else "disabled")
+        self._inc_btn.configure(state="normal" if can_inc else "disabled")

@@ -170,6 +170,13 @@ class AnimeService:
         anime.is_favorite = not anime.is_favorite
         return self.db.update_anime(anime)
 
+    def attach_cover_image(self, anime_id: int, cover_image: str) -> bool:
+        """Attach a cached cover image path to an entry if it currently has none."""
+        clean_path = cover_image.strip()
+        if not clean_path or "\x00" in clean_path:
+            return False
+        return self.db.update_cover_image_if_empty(anime_id, clean_path)
+
     def get_all_genres(self) -> list[str]:
         """Return a sorted list of distinct genres present across the library."""
         entries = self.db.list_anime()

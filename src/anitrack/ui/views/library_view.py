@@ -38,6 +38,11 @@ class LibraryView(ctk.CTkFrame):
         self._on_open_discover = on_open_discover
 
         self._entries: list[Anime] = []
+        self._cards_by_id: dict[int, AnimeCard] = {}
+        self._card_positions: dict[int, tuple[int, int, int]] = {}
+        self._empty_state: Optional[EmptyState] = None
+        self._empty_mode: Optional[str] = None
+        self._last_genre_values: list[str] = ["All Genres"]
         self._current_cols = 0
         self._resize_after_id: str | None = None
         self._search_after_id: str | None = None
@@ -201,10 +206,11 @@ class LibraryView(ctk.CTkFrame):
         self._resize_after_id = self.after(120, self._reflow_if_needed)
 
     def _compute_columns(self) -> int:
-        width = max(self._scroll_area.winfo_width(), 640)
-        if width >= 1260:
+        scaling = ctk.ScalingTracker.get_widget_scaling(self)
+        logical_width = max(self._scroll_area.winfo_width() / max(scaling, 0.5), 600)
+        if logical_width >= 1220:
             return 3
-        if width >= 780:
+        if logical_width >= 760:
             return 2
         return 1
 
@@ -228,7 +234,9 @@ class LibraryView(ctk.CTkFrame):
 
         genres = self._service.get_all_genres()
         genre_values = ["All Genres", *genres]
-        self._genre_menu.configure(values=genre_values)
+        if genre_values != self._last_genre_values:
+            self._last_genre_values = genre_values
+            self._genre_menu.configure(values=genre_values)
         if self._genre_var.get() not in genre_values:
             self._genre_var.set("All Genres")
 
@@ -253,47 +261,82 @@ class LibraryView(ctk.CTkFrame):
         self._render_cards(self._compute_columns())
 
     def _render_cards(self, cols: int) -> None:
+        cols_changed = cols != self._current_cols
         self._current_cols = cols
-        for child in self._scroll_area.winfo_children():
-            child.destroy()
-
-        for col in range(3):
-            self._scroll_area.grid_columnconfigure(col, weight=0)
 
         if not self._entries:
-            self._scroll_area.grid_columnconfigure(0, weight=1)
-            if self._service.db.count_anime() == 0:
-                EmptyState(
-                    self._scroll_area,
-                    title="No anime in your library yet",
-                    message="Add your first anime manually or browse currently airing and released anime in Discover.",
-                    primary_text="+ Add Anime",
-                    on_primary=self._on_add_anime,
-                    secondary_text="Browse Airing & Released",
-                    on_secondary=self._on_open_discover,
-                ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
-            else:
-                EmptyState(
-                    self._scroll_area,
-                    title="No matching anime found",
-                    message="Try adjusting your search keywords, status filter, or favorite toggle.",
-                    primary_text="Clear Filters" if self._has_active_filters() else "+ Add Anime",
-                    on_primary=self.clear_filters if self._has_active_filters() else self._on_add_anime,
-                ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+            for card in self._cards_by_id.values():
+                card.destroy()
+            self._cards_by_id.clear()
+            self._card_positions.clear()
+
+            is_db_empty = self._service.db.count_anime() == 0
+            target_mode = "db_empty" if is_db_empty else ("filtered" if self._has_active_filters() else "no_filter_match")
+            if self._empty_state is None or self._empty_mode != target_mode:
+                if self._empty_state is not None:
+                    self._empty_state.destroy()
+                for col in range(3):
+                    self._scroll_area.grid_columnconfigure(col, weight=0, uniform="")
+                self._scroll_area.grid_columnconfigure(0, weight=1)
+                self._empty_mode = target_mode
+                if is_db_empty:
+                    self._empty_state = EmptyState(
+                        self._scroll_area,
+                        title="No anime in your library yet",
+                        message="Add your first anime manually or browse currently airing and released anime in Discover.",
+                        primary_text="+ Add Anime",
+                        on_primary=self._on_add_anime,
+                        secondary_text="Browse Airing & Released",
+                        on_secondary=self._on_open_discover,
+                    )
+                else:
+                    self._empty_state = EmptyState(
+                        self._scroll_area,
+                        title="No matching anime found",
+                        message="Try adjusting your search keywords, status filter, or favorite toggle.",
+                        primary_text="Clear Filters" if self._has_active_filters() else "+ Add Anime",
+                        on_primary=self.clear_filters if self._has_active_filters() else self._on_add_anime,
+                    )
+                self._empty_state.grid(row=0, column=0, sticky="ew", padx=6, pady=12)
             return
 
-        for col in range(cols):
-            self._scroll_area.grid_columnconfigure(col, weight=1, uniform="library_cards")
+        if self._empty_state is not None:
+            self._empty_state.destroy()
+            self._empty_state = None
+            self._empty_mode = None
+
+        if cols_changed or not self._cards_by_id:
+            for col in range(3):
+                self._scroll_area.grid_columnconfigure(col, weight=0, uniform="")
+            for col in range(cols):
+                self._scroll_area.grid_columnconfigure(col, weight=1, uniform="library_cards")
+
+        desired_ids = {entry.id for entry in self._entries if entry.id is not None}
+        for stale_id in [aid for aid in self._cards_by_id if aid not in desired_ids]:
+            self._cards_by_id.pop(stale_id).destroy()
+            self._card_positions.pop(stale_id, None)
 
         for idx, anime in enumerate(self._entries):
+            if anime.id is None:
+                continue
             row = idx // cols
             col = idx % cols
-            card = AnimeCard(
-                self._scroll_area,
-                anime=anime,
-                on_increment=self._on_increment_episode,
-                on_toggle_favorite=self._on_toggle_favorite,
-                on_edit=self._on_edit_anime,
-                on_delete=self._on_delete_anime,
-            )
-            card.grid(row=row, column=col, sticky="ew", padx=6, pady=(0, 12))
+            pos_key = (cols, row, col)
+
+            card = self._cards_by_id.get(anime.id)
+            if card is None:
+                card = AnimeCard(
+                    self._scroll_area,
+                    anime=anime,
+                    on_increment=self._on_increment_episode,
+                    on_toggle_favorite=self._on_toggle_favorite,
+                    on_edit=self._on_edit_anime,
+                    on_delete=self._on_delete_anime,
+                )
+                self._cards_by_id[anime.id] = card
+            else:
+                card.update_anime(anime)
+
+            if self._card_positions.get(anime.id) != pos_key:
+                card.grid(row=row, column=col, sticky="ew", padx=6, pady=(0, 12))
+                self._card_positions[anime.id] = pos_key
