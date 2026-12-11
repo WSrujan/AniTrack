@@ -153,6 +153,19 @@ class CatalogCard(ctk.CTkFrame):
             font=ctk.CTkFont(size=11, weight="bold"),
         ).pack(side="left")
 
+        countdown = item.airing_countdown_label
+        if countdown:
+            ctk.CTkLabel(
+                meta_row,
+                text=countdown,
+                fg_color=("#FEF3C7", "#422006"),
+                text_color=("#92400E", "#FCD34D"),
+                corner_radius=6,
+                padx=6,
+                pady=2,
+                font=get_font(10, "bold"),
+            ).pack(side="left", padx=(5, 0))
+
         self._in_lib_badge = ctk.CTkLabel(
             meta_row,
             text="",

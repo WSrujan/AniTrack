@@ -16,6 +16,7 @@ from anitrack.models import (
     MediaType,
     SortOption,
     StatisticsSummary,
+    ValidationError,
     validate_anime_data,
 )
 
@@ -95,6 +96,12 @@ class AnimeService:
             start_date=start_date,
             finish_date=finish_date,
         )
+        new_key = normalize_title_key(anime.title)
+        for existing in self.db.list_anime(media_type=anime.media_type):
+            if normalize_title_key(existing.title) == new_key:
+                raise ValidationError(
+                    f"'{anime.title}' ({anime.media_type.value}) is already in your library."
+                )
         self._apply_progress_rules(anime)
         return self.db.insert_anime(anime)
 
@@ -323,6 +330,14 @@ class AnimeService:
             pct = round((count / total_anime) * 100.0, 1) if total_anime > 0 else 0.0
             status_breakdown.append((status, count, pct))
 
+        # Standard MAL/AniList estimate: ~24 minutes per episode watched.
+        estimated_watch_hours = round((total_episodes * 24.0) / 60.0, 1)
+        completion_rate = (
+            round((status_counts[AnimeStatus.COMPLETED] / total_anime) * 100.0, 1)
+            if total_anime > 0
+            else 0.0
+        )
+
         return StatisticsSummary(
             total_anime=total_anime,
             anime_count=anime_count,
@@ -330,6 +345,8 @@ class AnimeService:
             total_episodes_watched=total_episodes,
             total_chapters_read=total_chapters,
             total_rewatches=total_rewatches,
+            estimated_watch_hours=estimated_watch_hours,
+            completion_rate=completion_rate,
             average_rating=avg_rating,
             rated_count=len(ratings),
             favorites_count=favorites_count,

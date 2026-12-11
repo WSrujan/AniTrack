@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -218,6 +219,58 @@ def export_to_json(entries: list[Anime], output_path: Path) -> int:
     ]
     output_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return len(payload)
+
+
+def sanitize_csv_cell(value: object) -> str:
+    """Escape spreadsheet formula prefixes (=, +, -, @, tab, CR) per OWASP guidance."""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
+def export_to_csv(entries: list[Anime], output_path: Path) -> int:
+    """Export library entries to a formula-safe UTF-8 CSV file."""
+    if output_path.is_symlink():
+        raise ValidationError("Refusing to write to a symbolic link.")
+
+    headers = [
+        "Title",
+        "Type",
+        "Status",
+        "Progress",
+        "Total",
+        "Rating",
+        "Rewatches",
+        "Favorite",
+        "Year",
+        "Genres",
+        "Start Date",
+        "Finish Date",
+        "Notes",
+    ]
+    with output_path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(headers)
+        for entry in entries:
+            writer.writerow(
+                [
+                    sanitize_csv_cell(entry.title),
+                    entry.media_type.value,
+                    entry.status.value,
+                    entry.watched_episodes,
+                    entry.total_episodes if entry.total_episodes is not None else "",
+                    entry.personal_rating if entry.personal_rating is not None else "",
+                    entry.rewatch_count,
+                    "Yes" if entry.is_favorite else "No",
+                    entry.release_year if entry.release_year is not None else "",
+                    sanitize_csv_cell(entry.genre),
+                    entry.start_date,
+                    entry.finish_date,
+                    sanitize_csv_cell(entry.notes),
+                ]
+            )
+    return len(entries)
 
 
 def parse_json_backup(json_text: str) -> list[Anime]:

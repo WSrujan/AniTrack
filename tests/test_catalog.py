@@ -431,6 +431,23 @@ class TestCatalogClient(unittest.TestCase):
         self.assertEqual(recs[0].title, "Violet Evergarden")
         self.assertIn("AniList", sources)
 
+    def test_airing_countdown_label_formatting(self) -> None:
+        import time
+
+        item = parse_anilist_media(
+            {
+                "id": 195516,
+                "title": {"english": "Apothecary Diaries S3"},
+                "status": "RELEASING",
+                "nextAiringEpisode": {
+                    "episode": 12,
+                    "airingAt": int(time.time()) + (2 * 86400 + 5 * 3600 + 120),
+                },
+            }
+        )
+        self.assertEqual(item.next_airing_episode, 12)
+        self.assertTrue(item.airing_countdown_label.startswith("Ep 12 in 2d "))
+
     def test_ttl_cache_and_top_ranked_numbering(self) -> None:
         client = AnimeCatalogClient()
         item_low = CatalogItem(

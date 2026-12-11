@@ -9,7 +9,7 @@ from typing import Any
 import customtkinter as ctk
 
 from anitrack import __app_name__, __version__
-from anitrack.mal_io import export_to_json, export_to_mal_xml, import_from_file
+from anitrack.mal_io import export_to_csv, export_to_json, export_to_mal_xml, import_from_file
 from anitrack.models import Anime, AnimeStatus, ValidationError
 from anitrack.service import AnimeService
 from anitrack.ui.components.dialogs import AnimeFormDialog, ConfirmDeleteDialog, LibraryDetailDialog
@@ -42,7 +42,24 @@ class AniTrackApp(ctk.CTk):
 
         self._build_sidebar()
         self._build_main_views()
+        self._bind_shortcuts()
         self._switch_view("dashboard")
+
+    def _bind_shortcuts(self) -> None:
+        self.bind("<Control-n>", lambda _e: self._open_add_dialog())
+        self.bind("<Control-f>", lambda _e: self._focus_active_search())
+        self.bind("<Control-Key-1>", lambda _e: self._switch_view("dashboard"))
+        self.bind("<Control-Key-2>", lambda _e: self._switch_view("library"))
+        self.bind("<Control-Key-3>", lambda _e: self._switch_view("discover"))
+        self.bind("<Control-Key-4>", lambda _e: self._switch_view("recommendations"))
+        self.bind("<Control-Key-5>", lambda _e: self._switch_view("statistics"))
+
+    def _focus_active_search(self) -> None:
+        if self._active_view_name == "discover":
+            self._discover_view._search_entry.focus_set()
+        else:
+            self._switch_view("library")
+            self._library_view._search_entry.focus_set()
 
     def _build_sidebar(self) -> None:
         self._sidebar = ctk.CTkFrame(
@@ -302,9 +319,46 @@ class AniTrackApp(ctk.CTk):
             on_increment=self._handle_increment_episode,
             on_toggle_favorite=self._handle_toggle_favorite,
             on_rewatch=self._handle_increment_rewatch,
+            on_quick_update=self._handle_quick_status_score_update,
             on_edit=self._open_edit_dialog,
             on_delete=self._open_delete_dialog,
         )
+
+    def _handle_quick_status_score_update(
+        self,
+        anime_id: int,
+        status: AnimeStatus,
+        rating: float | None,
+    ) -> Anime | None:
+        try:
+            entry = self._service.get_anime(anime_id)
+            if entry is None:
+                return None
+            new_watched = entry.watched_episodes
+            if status == AnimeStatus.COMPLETED and entry.total_episodes is not None:
+                new_watched = entry.total_episodes
+            updated = self._service.update_anime(
+                anime_id,
+                title=entry.title,
+                media_type=entry.media_type,
+                genre=entry.genre,
+                release_year=entry.release_year,
+                total_episodes=entry.total_episodes,
+                watched_episodes=new_watched,
+                status=status,
+                personal_rating=rating,
+                cover_image=entry.cover_image,
+                notes=entry.notes,
+                is_favorite=entry.is_favorite,
+                rewatch_count=entry.rewatch_count,
+                start_date=entry.start_date,
+                finish_date=entry.finish_date,
+            )
+            self._refresh_all_views()
+            return updated
+        except Exception as exc:  # pragma: no cover - defensive UI guard
+            messagebox.showerror("Update Error", f"Could not update entry: {exc}", parent=self)
+            return None
 
     def _handle_increment_rewatch(self, anime_id: int, delta: int) -> Anime | None:
         try:
@@ -344,12 +398,13 @@ class AniTrackApp(ctk.CTk):
     def _handle_export_library(self) -> None:
         selected = filedialog.asksaveasfilename(
             parent=self,
-            title="Export Library (MAL XML or JSON)",
+            title="Export Library (MAL XML, JSON, or CSV)",
             defaultextension=".xml",
             initialfile="anitrack_mal_export.xml",
             filetypes=[
                 ("MyAnimeList XML", "*.xml"),
                 ("JSON Backup", "*.json"),
+                ("CSV Spreadsheet", "*.csv"),
             ],
         )
         if not selected:
@@ -357,8 +412,11 @@ class AniTrackApp(ctk.CTk):
         try:
             entries = self._service.list_anime()
             target = Path(selected)
-            if target.suffix.lower() == ".json":
+            ext = target.suffix.lower()
+            if ext == ".json":
                 count = export_to_json(entries, target)
+            elif ext == ".csv":
+                count = export_to_csv(entries, target)
             else:
                 count = export_to_mal_xml(entries, target)
             messagebox.showinfo("Export Complete", f"Exported {count} entries to {target.name}.", parent=self)

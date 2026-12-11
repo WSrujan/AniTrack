@@ -188,6 +188,10 @@ query DiscoverMedia(
       popularity
       genres
       status
+      nextAiringEpisode {
+        episode
+        airingAt
+      }
       studios(isMain: true) {
         nodes {
           name
@@ -235,6 +239,10 @@ query MediaRecommendations($search: String, $mediaType: MediaType) {
           popularity
           genres
           status
+          nextAiringEpisode {
+            episode
+            airingAt
+          }
           studios(isMain: true) {
             nodes {
               name
@@ -379,6 +387,25 @@ class CatalogItem:
     mal_id: Optional[int] = None
     aliases: tuple[str, ...] = ()
     rank: Optional[int] = None
+    next_airing_episode: Optional[int] = None
+    next_airing_at: Optional[int] = None
+
+    @property
+    def airing_countdown_label(self) -> str:
+        """Return a human-readable countdown string for the next airing episode, or ''."""
+        if self.next_airing_episode is None or self.next_airing_at is None:
+            return ""
+        remaining = int(self.next_airing_at - time.time())
+        if remaining <= 0:
+            return f"Ep {self.next_airing_episode} airing soon"
+        days, rem = divmod(remaining, 86400)
+        hours = rem // 3600
+        if days > 0:
+            return f"Ep {self.next_airing_episode} in {days}d {hours}h"
+        minutes = (rem % 3600) // 60
+        if hours > 0:
+            return f"Ep {self.next_airing_episode} in {hours}h {minutes}m"
+        return f"Ep {self.next_airing_episode} in {max(1, minutes)}m"
 
     @property
     def unique_key(self) -> tuple[MediaType, str]:
@@ -514,6 +541,12 @@ def parse_anilist_media(item: dict[str, Any], *, media_type: MediaType = MediaTy
     full_syn = clean_synopsis(raw_desc, max_length=2500)
     raw_pop = item.get("popularity")
 
+    next_ep_obj = item.get("nextAiringEpisode") or {}
+    raw_next_ep = next_ep_obj.get("episode") if isinstance(next_ep_obj, dict) else None
+    raw_airing_at = next_ep_obj.get("airingAt") if isinstance(next_ep_obj, dict) else None
+    next_ep = int(raw_next_ep) if isinstance(raw_next_ep, int) and raw_next_ep > 0 else None
+    next_at = int(raw_airing_at) if isinstance(raw_airing_at, int) and raw_airing_at > 0 else None
+
     return CatalogItem(
         external_id=int(item["id"]),
         title=title,
@@ -533,6 +566,8 @@ def parse_anilist_media(item: dict[str, Any], *, media_type: MediaType = MediaTy
         popularity=int(raw_pop) if isinstance(raw_pop, int) else None,
         mal_id=mal_id,
         aliases=aliases,
+        next_airing_episode=next_ep,
+        next_airing_at=next_at,
     )
 
 
@@ -781,6 +816,16 @@ def deduplicate_catalog_items(items: list[CatalogItem]) -> list[CatalogItem]:
         merged_creators = existing.studios_or_authors or item.studios_or_authors
         merged_pop = existing.popularity if existing.popularity is not None else item.popularity
         merged_reason = existing.recommendation_reason or item.recommendation_reason
+        merged_next_ep = (
+            existing.next_airing_episode
+            if existing.next_airing_episode is not None
+            else item.next_airing_episode
+        )
+        merged_next_at = (
+            existing.next_airing_at
+            if existing.next_airing_at is not None
+            else item.next_airing_at
+        )
 
         merged[match_idx] = replace(
             existing,
@@ -799,6 +844,8 @@ def deduplicate_catalog_items(items: list[CatalogItem]) -> list[CatalogItem]:
             mal_id=merged_mal_id,
             aliases=combined_aliases,
             sources=combined_sources,
+            next_airing_episode=merged_next_ep,
+            next_airing_at=merged_next_at,
         )
 
         if merged_mal_id is not None:

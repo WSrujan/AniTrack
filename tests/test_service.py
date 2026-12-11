@@ -289,6 +289,23 @@ class TestAnimeService(unittest.TestCase):
         self.assertEqual(cleared, 2)
         self.assertEqual(self.service.count_dismissed_recommendations(), 0)
 
+    def test_duplicate_add_rejected_and_watch_hours_computed(self) -> None:
+        self.service.add_anime(
+            title="Steins;Gate",
+            media_type=MediaType.ANIME,
+            total_episodes=24,
+            watched_episodes=24,
+        )
+        with self.assertRaises(ValidationError):
+            self.service.add_anime(title="steins gate", media_type=MediaType.ANIME)
+
+        # Same title as Manga is allowed
+        self.service.add_anime(title="Steins;Gate", media_type=MediaType.MANGA)
+
+        stats = self.service.get_statistics_summary()
+        self.assertEqual(stats.estimated_watch_hours, 9.6)
+        self.assertEqual(stats.completion_rate, 50.0)
+
 
 if __name__ == "__main__":
     unittest.main()

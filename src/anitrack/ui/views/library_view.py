@@ -350,13 +350,28 @@ class LibraryView(ctk.CTkFrame):
         self._search_entry = ctk.CTkEntry(
             search_row,
             textvariable=self._search_var,
-            placeholder_text="Search anime or manga by title, genre, or notes...",
+            placeholder_text="Search anime or manga by title, genre, or notes... (Ctrl+F)",
             height=36,
             fg_color=PALETTE["bg_input"],
             border_color=PALETTE["border"],
         )
-        self._search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 12))
+        self._search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         self._search_entry.bind("<KeyRelease>", self._on_search_key)
+
+        self._reset_btn = ctk.CTkButton(
+            search_row,
+            text="Reset",
+            width=64,
+            height=32,
+            corner_radius=8,
+            fg_color=PALETTE["bg_card_alt"],
+            hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_secondary"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            font=get_font(11, "bold"),
+            command=self.clear_filters,
+        )
 
         self._view_mode_var = ctk.StringVar(value="Cards")
         self._view_mode_seg = ctk.CTkSegmentedButton(
@@ -371,7 +386,7 @@ class LibraryView(ctk.CTkFrame):
             text_color=PALETTE["text_primary"],
             height=32,
         )
-        self._view_mode_seg.grid(row=0, column=1, padx=(0, 12))
+        self._view_mode_seg.grid(row=0, column=2, padx=(0, 12))
 
         self._favorites_var = ctk.BooleanVar(value=False)
         self._favorites_switch = ctk.CTkSwitch(
@@ -384,7 +399,7 @@ class LibraryView(ctk.CTkFrame):
             text_color=PALETTE["text_secondary"],
             font=get_font(12, "bold"),
         )
-        self._favorites_switch.grid(row=0, column=2, sticky="e")
+        self._favorites_switch.grid(row=0, column=3, sticky="e")
 
         self._type_var = ctk.StringVar(value="All Types")
         self._type_menu = ctk.CTkOptionMenu(
@@ -546,6 +561,10 @@ class LibraryView(ctk.CTkFrame):
 
         count = len(self._entries)
         self._count_badge.configure(text=f"{count} title" if count == 1 else f"{count} titles")
+        if self._has_active_filters():
+            self._reset_btn.grid(row=0, column=1, padx=(0, 10))
+        else:
+            self._reset_btn.grid_remove()
         self._render_cards(self._compute_columns())
 
     def _show_more(self) -> None:

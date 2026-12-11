@@ -555,6 +555,7 @@ class LibraryDetailDialog(ctk.CTkToplevel):
         on_increment: Callable[[int, int], Optional[Anime]],
         on_toggle_favorite: Callable[[int], Optional[Anime]],
         on_rewatch: Optional[Callable[[int, int], Optional[Anime]]] = None,
+        on_quick_update: Optional[Callable[[int, AnimeStatus, Optional[float]], Optional[Anime]]] = None,
         on_edit: Callable[[Anime], None],
         on_delete: Callable[[Anime], None],
     ) -> None:
@@ -563,6 +564,7 @@ class LibraryDetailDialog(ctk.CTkToplevel):
         self._on_increment = on_increment
         self._on_toggle_favorite = on_toggle_favorite
         self._on_rewatch = on_rewatch
+        self._on_quick_update = on_quick_update
 
         self.title(anime.title)
         self.minsize(560, 520)
@@ -753,6 +755,60 @@ class LibraryDetailDialog(ctk.CTkToplevel):
                     command=lambda: self._rewatch_live(aid),
                 ).pack(side="left", padx=(6, 0))
 
+            if self._on_quick_update is not None:
+                quick_row = ctk.CTkFrame(prog_box, fg_color="transparent")
+                quick_row.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 10))
+
+                ctk.CTkLabel(
+                    quick_row,
+                    text="Status:",
+                    font=ctk.CTkFont(size=12, weight="bold"),
+                    text_color=PALETTE["text_secondary"],
+                ).pack(side="left", padx=(0, 6))
+
+                self._quick_status_var = ctk.StringVar(value=anime.status.value)
+                ctk.CTkOptionMenu(
+                    quick_row,
+                    values=AnimeStatus.values(),
+                    variable=self._quick_status_var,
+                    command=lambda _v: self._apply_quick_status_rating(aid),
+                    width=118,
+                    height=28,
+                    fg_color=PALETTE["bg_input"],
+                    button_color=PALETTE["accent"],
+                    button_hover_color=PALETTE["accent_hover"],
+                    text_color=PALETTE["text_primary"],
+                ).pack(side="left", padx=(0, 12))
+
+                ctk.CTkLabel(
+                    quick_row,
+                    text="Score:",
+                    font=ctk.CTkFont(size=12, weight="bold"),
+                    text_color=PALETTE["text_secondary"],
+                ).pack(side="left", padx=(0, 6))
+
+                score_choices = ["Unrated", *[str(s) for s in range(10, 0, -1)]]
+                initial_score = (
+                    str(int(round(anime.personal_rating)))
+                    if anime.personal_rating is not None and 1 <= round(anime.personal_rating) <= 10
+                    else (f"{anime.personal_rating:g}" if anime.personal_rating is not None else "Unrated")
+                )
+                if initial_score not in score_choices:
+                    score_choices.insert(1, initial_score)
+                self._quick_score_var = ctk.StringVar(value=initial_score)
+                ctk.CTkOptionMenu(
+                    quick_row,
+                    values=score_choices,
+                    variable=self._quick_score_var,
+                    command=lambda _v: self._apply_quick_status_rating(aid),
+                    width=98,
+                    height=28,
+                    fg_color=PALETTE["bg_input"],
+                    button_color=PALETTE["accent"],
+                    button_hover_color=PALETTE["accent_hover"],
+                    text_color=PALETTE["text_primary"],
+                ).pack(side="left")
+
         # Personal Notes section
         ctk.CTkLabel(
             body,
@@ -846,6 +902,15 @@ class LibraryDetailDialog(ctk.CTkToplevel):
                 text="♥ Unfavorite" if updated.is_favorite else "♡ Favorite",
                 text_color=PALETTE["favorite_on"] if updated.is_favorite else PALETTE["text_secondary"],
             )
+        if hasattr(self, "_quick_status_var"):
+            self._quick_status_var.set(updated.status.value)
+        if hasattr(self, "_quick_score_var"):
+            score_txt = (
+                str(int(round(updated.personal_rating)))
+                if updated.personal_rating is not None and 1 <= round(updated.personal_rating) <= 10
+                else (f"{updated.personal_rating:g}" if updated.personal_rating is not None else "Unrated")
+            )
+            self._quick_score_var.set(score_txt)
         is_manga = updated.media_type == MediaType.MANGA
         meta_lines: list[str] = []
         if updated.release_year is not None:
@@ -872,6 +937,15 @@ class LibraryDetailDialog(ctk.CTkToplevel):
         if self._on_rewatch is not None:
             updated = self._on_rewatch(anime_id, 1)
             self._sync_live_widgets(updated)
+
+    def _apply_quick_status_rating(self, anime_id: int) -> None:
+        if self._on_quick_update is None:
+            return
+        new_status = AnimeStatus(self._quick_status_var.get())
+        raw_score = self._quick_score_var.get()
+        new_rating = None if raw_score == "Unrated" else float(raw_score)
+        updated = self._on_quick_update(anime_id, new_status, new_rating)
+        self._sync_live_widgets(updated)
 
     def _chain_action(self, action: Callable[[], None]) -> None:
         self.destroy()
@@ -978,6 +1052,9 @@ class CatalogDetailDialog(ctk.CTkToplevel):
         elif item.release_year is not None:
             details_lines.append(f"Release Year: {item.release_year}")
         details_lines.append(f"Length: {item.episodes_label}")
+        countdown = item.airing_countdown_label
+        if countdown:
+            details_lines.append(f"Next Episode: {countdown}")
         if item.community_score is not None:
             details_lines.append(f"Community Score: ★ {item.community_score:.1f} / 10")
         if item.studios_or_authors:

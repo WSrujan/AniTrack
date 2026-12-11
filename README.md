@@ -15,23 +15,24 @@ A modern, offline-first Windows desktop application for personal **anime and man
 - **Full CRUD Management**: Add, edit, and delete anime or manga entries with confirmation dialogs before removal.
 - **MAL-Style Metadata**: Store media type (`Anime` / `Manga`), title, genres, release year, total & completed episodes/chapters, status, personal rating (`0.0–10.0`), rewatch/reread counter, start & finish dates, local cover image, favorite flag, and personal notes.
 - **Cards & Compact List Modes**: Toggle between visual cover cards and dense single-line MAL-style rows, with batched loading for large libraries.
-- **MAL XML & JSON Import/Export**: Safely import or back up your Anime & Manga lists in standard MyAnimeList `.xml` or portable `.json` formats.
+- **MAL XML, JSON & CSV Import/Export**: Safely import or back up your Anime & Manga lists in standard MyAnimeList `.xml` or portable `.json` formats, or export formula-safe `.csv` spreadsheets.
+- **Keyboard Shortcuts**: `Ctrl+F` (search), `Ctrl+N` (add entry), and `Ctrl+1`–`Ctrl+5` (switch tabs).
 - **Smart Progress Tracking**:
-  - Increase (`+1`) or decrease (`−1`) episodes or chapters directly from cards.
-  - Automatically marks entries as **Completed** (and populates finish date) when all known episodes/chapters are finished.
+  - Increase (`+1`) or decrease (`−1`) episodes or chapters directly from cards, or adjust status/score directly inside the Detail modal.
+  - Automatically marks entries as **Completed** (and populates finish date) when all known episodes/chapters are finished, and prevents accidental duplicate additions.
   - Supports **ongoing** anime & manga with unknown totals (`? eps` / `? ch`).
-- **Search, Filter & Sort**: Filter by media type (`All Types`, `Anime`, `Manga`), status, genre, or favorites; search by title, genre, or notes; sort by recently updated, title, rating, progress %, or release year.
+- **Search, Filter & Sort**: Filter by media type (`All Types`, `Anime`, `Manga`), status, genre, or favorites with one-click filter reset; search by title, genre, or notes; sort by recently updated, title, rating, progress %, or release year.
 
 ### Statistics
-- **Progress, Rewatches & Ratings**: Episodes watched, chapters read, total rewatches/rereads, and mean personal rating across rated titles.
+- **Progress, Watch Time, Rewatches & Ratings**: Episodes watched, estimated watch hours (`~24 min/ep`), chapters read, completion rate, total rewatches/rereads, and mean personal rating.
 - **Score Distribution (10 → 1)**: Visual bar chart showing your personal rating spread.
 - **Status Breakdown**: Visual progress bars and percentages for every watching status.
 - **Favorite Genres**: Top genres ranked by library representation.
 
 ### Discover & Recommendations (Multi-Source)
-- **Multi-Source Catalog**: Aggregates **AniList**, **Kitsu**, **Shikimori**, and **Jikan (MyAnimeList)** concurrently with 5-minute TTL caching and automatic cross-source deduplication (no API key required).
-- **MAL Browse Modes**: Switch between **Anime** and **Manga** and browse **Airing / Publishing**, **Released**, **Top Ranked** (`#1`, `#2`, ...), and **Seasonal** (`Winter/Spring/Summer/Fall + Year`) charts with genre filtering and sorting.
-- **Personalized Recommendations ("For You")**: Recommends Anime and Manga based on your favorite titles and top genres while excluding entries already in your library.
+- **Multi-Source Catalog**: Aggregates **AniList**, **Kitsu**, **Shikimori**, and **Jikan (MyAnimeList)** concurrently with 5-minute TTL caching, infinite scroll, and automatic cross-source deduplication (no API key required).
+- **MAL Browse Modes & Live Airing Countdowns**: Switch between **Anime** and **Manga** and browse **Airing / Publishing** (with live `Ep N in Xd Yh` countdowns), **Released**, **Top Ranked** (`#1`, `#2`, ...), and **Seasonal** (`Winter/Spring/Summer/Fall + Year`) charts with genre filtering and sorting.
+- **Personalized Recommendations ("For You")**: Recommends Anime and Manga based on your favorite titles and top genres with explicit **Want to Watch / Want to Read** and persistent **Not Interested** controls.
 - **Detailed Info Modals & One-Click Add**: Click any cover, title, or **Info / Details** button for full synopses, format, season, studio/author, ratings, and notes; add anime straight to **Watching / Watched / Next to Watch** or manga to **Reading / Read / Next to Read**.
 
 ### User Interface

@@ -269,15 +269,18 @@ class StatisticsView(SmoothScrollableFrame):
 
         self._episodes_card.update_data(
             value=f"{stats.total_episodes_watched:,} eps",
-            subtitle=f"{stats.total_chapters_read:,} chapters read",
+            subtitle=f"{stats.estimated_watch_hours:,.1f} hrs watched • {stats.total_chapters_read:,} ch read",
         )
         if stats.average_rating is not None:
             self._avg_rating_card.update_data(
                 value=f"{stats.average_rating:.2f} / 10",
-                subtitle=f"Based on {stats.rated_count} rated titles",
+                subtitle=f"{stats.rated_count} rated • {stats.completion_rate:.0f}% completed",
             )
         else:
-            self._avg_rating_card.update_data(value="N/A", subtitle="No rated titles yet")
+            self._avg_rating_card.update_data(
+                value="N/A",
+                subtitle=f"{stats.completion_rate:.0f}% completed",
+            )
 
         self._library_size_card.update_data(
             value=str(stats.total_anime),

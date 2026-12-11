@@ -144,6 +144,8 @@ class StatisticsSummary:
     total_episodes_watched: int
     total_chapters_read: int
     total_rewatches: int
+    estimated_watch_hours: float
+    completion_rate: float
     average_rating: Optional[float]
     rated_count: int
     favorites_count: int

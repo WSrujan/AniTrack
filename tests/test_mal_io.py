@@ -13,6 +13,7 @@ if str(SRC_DIR) not in sys.path:
 
 from anitrack.database import AnimeDatabase  # noqa: E402
 from anitrack.mal_io import (  # noqa: E402
+    export_to_csv,
     export_to_json,
     export_to_mal_xml,
     import_from_file,
@@ -114,6 +115,20 @@ class TestMalImportExport(unittest.TestCase):
         """
         with self.assertRaises(ValidationError):
             parse_mal_xml(xxe)
+
+    def test_csv_export_escapes_formula_injection(self) -> None:
+        self.service.add_anime(
+            title="=CMD('calc')",
+            notes="+SUM(A1:A2)",
+            genre="-Action",
+        )
+        csv_path = self.base_dir / "export.csv"
+        count = export_to_csv(self.service.list_anime(), csv_path)
+        self.assertEqual(count, 1)
+        content = csv_path.read_text(encoding="utf-8-sig")
+        self.assertIn("'=CMD('calc')", content)
+        self.assertIn("'+SUM(A1:A2)", content)
+        self.assertIn("'-Action", content)
 
 
 if __name__ == "__main__":
