@@ -1,0 +1,146 @@
+"""Automated tests for the online catalog parser and client."""
+
+from __future__ import annotations
+
+import json
+import sys
+import urllib.error
+import unittest
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import patch
+
+SRC_DIR = Path(__file__).resolve().parents[1] / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from anitrack.catalog import (  # noqa: E402
+    AnimeCatalogClient,
+    CatalogCategory,
+    CatalogError,
+    CatalogSort,
+    clean_synopsis,
+    parse_anilist_media,
+)
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: dict) -> None:
+        self._bytes = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._bytes
+
+    def __enter__(self) -> _FakeHTTPResponse:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+
+class TestCatalogClient(unittest.TestCase):
+    """Tests for AniList payload parsing, HTML cleanup, and error handling."""
+
+    def test_clean_synopsis_strips_html_and_truncates(self) -> None:
+        raw = "<p>A <i>story</i> about &amp; friends.<br><br>Adventures await.</p>"
+        cleaned = clean_synopsis(raw, max_length=100)
+        self.assertEqual(cleaned, "A story about & friends. Adventures await.")
+
+        short = clean_synopsis("A" * 50, max_length=20)
+        self.assertEqual(len(short), 20)
+        self.assertTrue(short.endswith("..."))
+
+    def test_parse_anilist_media_airing_and_released(self) -> None:
+        airing_raw = {
+            "id": 21,
+            "title": {"english": None, "romaji": "ONE PIECE"},
+            "episodes": None,
+            "seasonYear": None,
+            "startDate": {"year": 1999},
+            "averageScore": 87,
+            "genres": ["Action", "Adventure"],
+            "status": "RELEASING",
+            "description": "Pirates search for treasure.",
+            "coverImage": {"large": "https://example.com/onepiece.jpg"},
+        }
+        airing = parse_anilist_media(airing_raw)
+        self.assertEqual(airing.title, "ONE PIECE")
+        self.assertEqual(airing.release_status, "Currently Airing")
+        self.assertIsNone(airing.total_episodes)
+        self.assertEqual(airing.episodes_label, "Ongoing (? eps)")
+        self.assertEqual(airing.release_year, 1999)
+        self.assertEqual(airing.community_score, 8.7)
+
+        released_raw = {
+            "id": 154587,
+            "title": {"english": "Frieren: Beyond Journey's End", "romaji": "Sousou no Frieren"},
+            "episodes": 28,
+            "seasonYear": 2023,
+            "averageScore": 91,
+            "genres": ["Adventure", "Drama", "Fantasy"],
+            "status": "FINISHED",
+            "description": "An elf mage reflects on mortality.",
+            "coverImage": {"large": "https://example.com/frieren.jpg"},
+        }
+        released = parse_anilist_media(released_raw)
+        self.assertEqual(released.title, "Frieren: Beyond Journey's End")
+        self.assertEqual(released.release_status, "Released")
+        self.assertEqual(released.total_episodes, 28)
+        self.assertEqual(released.episodes_label, "28 eps")
+        self.assertEqual(released.community_score, 9.1)
+
+    def test_fetch_anime_parses_response_and_handles_network_errors(self) -> None:
+        client = AnimeCatalogClient()
+        fake_payload = {
+            "data": {
+                "Page": {
+                    "pageInfo": {"currentPage": 1, "hasNextPage": True},
+                    "media": [
+                        {
+                            "id": 100,
+                            "title": {"english": "Test Show", "romaji": "Test Show"},
+                            "episodes": 12,
+                            "seasonYear": 2026,
+                            "averageScore": 82,
+                            "genres": ["Action"],
+                            "status": "RELEASING",
+                            "description": "Test description.",
+                            "coverImage": {"large": ""},
+                        }
+                    ],
+                }
+            }
+        }
+
+        with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(fake_payload)):
+            items, has_next = client.fetch_anime(
+                category=CatalogCategory.AIRING,
+                search_query="Test",
+                sort_by=CatalogSort.TRENDING,
+                page=1,
+            )
+
+        self.assertTrue(has_next)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].title, "Test Show")
+        self.assertEqual(items[0].release_status, "Currently Airing")
+
+        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+            with self.assertRaises(CatalogError):
+                client.fetch_anime(category=CatalogCategory.RELEASED)
+
+        http_429 = urllib.error.HTTPError(
+            url="https://graphql.anilist.co",
+            code=429,
+            msg="Too Many Requests",
+            hdrs=None,
+            fp=BytesIO(b""),
+        )
+        with patch("urllib.request.urlopen", side_effect=http_429):
+            with self.assertRaises(CatalogError) as ctx:
+                client.fetch_anime(category=CatalogCategory.RELEASED)
+            self.assertIn("rate-limited", str(ctx.exception).lower())
+
+
+if __name__ == "__main__":
+    unittest.main()

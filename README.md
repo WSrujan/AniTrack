@@ -26,10 +26,15 @@ A modern, offline-first Windows desktop application for personal anime tracking 
 - **Status Breakdown**: Visual progress bars and percentages for every watching status.
 - **Favorite Genres**: Top genres ranked by library representation.
 
+### Discover (Airing & Released Anime)
+- **Currently Airing & Released Catalog**: Browse live currently airing (`RELEASING`) and finished/released (`FINISHED`) anime via AniList's public GraphQL API (no API key required).
+- **Search & Sort**: Search by title and sort by Trending, Most Popular, Highest Rated, or Newest.
+- **One-Click Add**: Add any discovered anime straight to **Watching**, **Watched** (Completed), or **Next to Watch** (Planned), automatically caching its cover art locally for offline use.
+
 ### User Interface
 - **Dark & Light Themes**: Sleek dark mode with purple accents by default, plus an instant light mode toggle in the sidebar.
 - **Responsive Desktop Layout**: Card grid and panels adapt smoothly when resizing the window.
-- **First-Launch Sample Data**: Pre-populates curated sample entries and locally generated cover art on initial launch, with zero API keys or internet required.
+- **Clean Personal Start**: Starts with an empty personal library (`data/anitrack.db`) ready for your own collection, while remaining fully functional offline for managing your saved library.
 
 ---
 
@@ -68,7 +73,7 @@ A modern, offline-first Windows desktop application for personal anime tracking 
    ```powershell
    python run.py
    ```
-   On first launch, AniTrack creates a local SQLite database at `data/anitrack.db` (ignored by Git) and seeds sample anime entries for demonstration.
+   AniTrack creates an empty local SQLite database at `data/anitrack.db` (ignored by Git), ready for you to add anime manually or import directly from **Discover**.
 
 ---
 
@@ -98,7 +103,7 @@ AniTrack/
 │       ├── models.py              # Dataclasses, enums, and input validation
 │       ├── database.py            # SQLite schema and parameterized CRUD queries
 │       ├── service.py             # Business logic, progress rules, and statistics
-│       ├── sample_data.py         # Offline sample entries and Pillow cover generator
+│       ├── catalog.py             # AniList public GraphQL client (airing & released)
 │       └── ui/
 │           ├── app.py             # Main CTk window, sidebar navigation, theme switch
 │           ├── theme.py           # Dark/Light purple palettes & safe cover loader
@@ -110,8 +115,10 @@ AniTrack/
 │           └── views/
 │               ├── dashboard_view.py   # Overview KPIs and recently updated entries
 │               ├── library_view.py     # Search, filter, sort, and responsive card grid
+│               ├── discover_view.py    # Currently airing & released catalog browser
 │               └── statistics_view.py  # Watch stats, status bars, and top genres
 ├── tests/
+│   ├── test_catalog.py            # Catalog parser and API error-handling tests
 │   ├── test_database.py           # Database CRUD, filtering, sorting, SQL safety tests
 │   └── test_service.py            # Progress tracking, validation, and analytics tests
 ├── .gitignore

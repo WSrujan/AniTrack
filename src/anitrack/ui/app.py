@@ -10,11 +10,11 @@ import customtkinter as ctk
 
 from anitrack import __app_name__, __version__
 from anitrack.models import Anime, AnimeStatus
-from anitrack.sample_data import seed_sample_data
 from anitrack.service import AnimeService
 from anitrack.ui.components.dialogs import AnimeFormDialog, ConfirmDeleteDialog
 from anitrack.ui.theme import PALETTE, clear_cover_cache
 from anitrack.ui.views.dashboard_view import DashboardView
+from anitrack.ui.views.discover_view import DiscoverView
 from anitrack.ui.views.library_view import LibraryView
 from anitrack.ui.views.statistics_view import StatisticsView
 
@@ -52,7 +52,7 @@ class AniTrackApp(ctk.CTk):
         )
         self._sidebar.grid(row=0, column=0, sticky="nsew")
         self._sidebar.grid_propagate(False)
-        self._sidebar.grid_rowconfigure(5, weight=1)
+        self._sidebar.grid_rowconfigure(6, weight=1)
         self._sidebar.grid_columnconfigure(0, weight=1)
 
         # Brand block
@@ -95,6 +95,7 @@ class AniTrackApp(ctk.CTk):
         nav_items = [
             ("dashboard", "  Dashboard"),
             ("library", "  Anime Library"),
+            ("discover", "  Discover"),
             ("statistics", "  Statistics"),
         ]
         for idx, (key, label) in enumerate(nav_items, start=1):
@@ -120,7 +121,7 @@ class AniTrackApp(ctk.CTk):
             hover_color=PALETTE["accent_hover"],
             font=ctk.CTkFont(size=14, weight="bold"),
             command=self._open_add_dialog,
-        ).grid(row=4, column=0, sticky="ew", padx=14, pady=(16, 8))
+        ).grid(row=5, column=0, sticky="ew", padx=14, pady=(16, 8))
 
         # Sidebar footer: Theme switch + version info
         footer = ctk.CTkFrame(
@@ -130,7 +131,7 @@ class AniTrackApp(ctk.CTk):
             border_width=1,
             corner_radius=12,
         )
-        footer.grid(row=6, column=0, sticky="ew", padx=14, pady=16)
+        footer.grid(row=7, column=0, sticky="ew", padx=14, pady=16)
         footer.grid_columnconfigure(0, weight=1)
 
         self._dark_mode_var = ctk.BooleanVar(value=True)
@@ -169,7 +170,7 @@ class AniTrackApp(ctk.CTk):
             on_increment_episode=self._handle_increment_episode,
             on_toggle_favorite=self._handle_toggle_favorite,
             on_open_status=self._open_library_with_status,
-            on_load_sample_data=self._handle_load_sample_data,
+            on_open_discover=lambda: self._switch_view("discover"),
         )
         self._library_view = LibraryView(
             self._content_frame,
@@ -179,7 +180,13 @@ class AniTrackApp(ctk.CTk):
             on_delete_anime=self._open_delete_dialog,
             on_increment_episode=self._handle_increment_episode,
             on_toggle_favorite=self._handle_toggle_favorite,
-            on_load_sample_data=self._handle_load_sample_data,
+            on_open_discover=lambda: self._switch_view("discover"),
+        )
+        self._discover_view = DiscoverView(
+            self._content_frame,
+            service=self._service,
+            covers_dir=self._covers_dir,
+            on_library_changed=self._refresh_all_views,
         )
         self._statistics_view = StatisticsView(
             self._content_frame,
@@ -189,6 +196,7 @@ class AniTrackApp(ctk.CTk):
         self._views = {
             "dashboard": self._dashboard_view,
             "library": self._library_view,
+            "discover": self._discover_view,
             "statistics": self._statistics_view,
         }
 
@@ -224,6 +232,8 @@ class AniTrackApp(ctk.CTk):
         self._dashboard_view.refresh()
         self._library_view.refresh()
         self._statistics_view.refresh()
+        if self._active_view_name == "discover":
+            self._discover_view.refresh()
 
     def _open_library_with_status(self, status: AnimeStatus) -> None:
         self._library_view.set_status_filter(status)
@@ -276,11 +286,3 @@ class AniTrackApp(ctk.CTk):
             self._refresh_all_views()
         except Exception as exc:  # pragma: no cover - defensive UI guard
             messagebox.showerror("Update Error", f"Could not update favorite: {exc}", parent=self)
-
-    def _handle_load_sample_data(self) -> None:
-        try:
-            seed_sample_data(self._service, self._covers_dir, only_if_empty=True)
-            clear_cover_cache()
-            self._refresh_all_views()
-        except Exception as exc:  # pragma: no cover - defensive UI guard
-            messagebox.showerror("Sample Data Error", f"Could not load sample data: {exc}", parent=self)

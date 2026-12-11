@@ -26,7 +26,7 @@ class LibraryView(ctk.CTkFrame):
         on_delete_anime: Callable[[Anime], None],
         on_increment_episode: Callable[[int, int], None],
         on_toggle_favorite: Callable[[int], None],
-        on_load_sample_data: Callable[[], None],
+        on_open_discover: Callable[[], None],
     ) -> None:
         super().__init__(master, fg_color="transparent", corner_radius=0)
         self._service = service
@@ -35,7 +35,7 @@ class LibraryView(ctk.CTkFrame):
         self._on_delete_anime = on_delete_anime
         self._on_increment_episode = on_increment_episode
         self._on_toggle_favorite = on_toggle_favorite
-        self._on_load_sample_data = on_load_sample_data
+        self._on_open_discover = on_open_discover
 
         self._entries: list[Anime] = []
         self._current_cols = 0
@@ -266,11 +266,11 @@ class LibraryView(ctk.CTkFrame):
                 EmptyState(
                     self._scroll_area,
                     title="No anime in your library yet",
-                    message="Add your first anime manually or load the sample collection to get started.",
+                    message="Add your first anime manually or browse currently airing and released anime in Discover.",
                     primary_text="+ Add Anime",
                     on_primary=self._on_add_anime,
-                    secondary_text="Load Sample Data",
-                    on_secondary=self._on_load_sample_data,
+                    secondary_text="Browse Airing & Released",
+                    on_secondary=self._on_open_discover,
                 ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
             else:
                 EmptyState(

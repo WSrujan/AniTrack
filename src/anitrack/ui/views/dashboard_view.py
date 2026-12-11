@@ -28,7 +28,7 @@ class DashboardView(ctk.CTkScrollableFrame):
         on_increment_episode: Callable[[int, int], None],
         on_toggle_favorite: Callable[[int], None],
         on_open_status: Callable[[AnimeStatus], None],
-        on_load_sample_data: Callable[[], None],
+        on_open_discover: Callable[[], None],
     ) -> None:
         super().__init__(master, fg_color="transparent", corner_radius=0)
         self._service = service
@@ -38,7 +38,7 @@ class DashboardView(ctk.CTkScrollableFrame):
         self._on_increment_episode = on_increment_episode
         self._on_toggle_favorite = on_toggle_favorite
         self._on_open_status = on_open_status
-        self._on_load_sample_data = on_load_sample_data
+        self._on_open_discover = on_open_discover
 
         self._recent_entries: list[Anime] = []
         self._current_cols = 0
@@ -212,11 +212,11 @@ class DashboardView(ctk.CTkScrollableFrame):
             EmptyState(
                 self._recent_container,
                 title="Your anime library is empty",
-                message="Start tracking your favorite series or load the built-in sample collection to explore AniTrack.",
+                message="Add an anime manually or browse currently airing and released shows in Discover.",
                 primary_text="+ Add First Anime",
                 on_primary=self._on_add_anime,
-                secondary_text="Load Sample Data",
-                on_secondary=self._on_load_sample_data,
+                secondary_text="Browse Airing & Released",
+                on_secondary=self._on_open_discover,
             ).grid(row=0, column=0, sticky="ew")
             return
 

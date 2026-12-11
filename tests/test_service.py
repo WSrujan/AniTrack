@@ -13,7 +13,6 @@ if str(SRC_DIR) not in sys.path:
 
 from anitrack.database import AnimeDatabase  # noqa: E402
 from anitrack.models import AnimeStatus, ValidationError  # noqa: E402
-from anitrack.sample_data import seed_sample_data  # noqa: E402
 from anitrack.service import AnimeService  # noqa: E402
 
 
@@ -180,15 +179,6 @@ class TestAnimeService(unittest.TestCase):
         top_two = dict(stats.favorite_genres[:2])
         self.assertEqual(top_two["Action"], 2)
         self.assertEqual(top_two["Fantasy"], 2)
-
-    def test_sample_data_seeding_and_idempotency(self) -> None:
-        covers_dir = self.base_dir / "sample_covers"
-        inserted = seed_sample_data(self.service, covers_dir, only_if_empty=True)
-        self.assertGreater(inserted, 0)
-        self.assertTrue(any(covers_dir.glob("*.png")))
-
-        second_run = seed_sample_data(self.service, covers_dir, only_if_empty=True)
-        self.assertEqual(second_run, 0)
 
 
 if __name__ == "__main__":

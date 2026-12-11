@@ -1,0 +1,614 @@
+"""Discover view for browsing currently airing and released anime online."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from typing import Callable, Optional
+
+import customtkinter as ctk
+from PIL import Image
+
+from anitrack.catalog import (
+    AnimeCatalogClient,
+    CatalogCategory,
+    CatalogError,
+    CatalogItem,
+    CatalogSort,
+)
+from anitrack.models import AnimeStatus
+from anitrack.service import AnimeService
+from anitrack.ui.components.empty_state import EmptyState
+from anitrack.ui.theme import PALETTE, STATUS_COLORS, load_cover_ctk_image
+
+_REMOTE_THUMB_CACHE: dict[str, ctk.CTkImage] = {}
+
+
+class CatalogCard(ctk.CTkFrame):
+    """Card displaying a remote catalog anime with one-click library add/status buttons."""
+
+    def __init__(
+        self,
+        master: ctk.CTkBaseClass,
+        *,
+        item: CatalogItem,
+        existing_status: Optional[AnimeStatus],
+        catalog_client: AnimeCatalogClient,
+        on_quick_add: Callable[[CatalogItem, AnimeStatus], None],
+    ) -> None:
+        super().__init__(
+            master,
+            fg_color=PALETTE["bg_card"],
+            border_color=PALETTE["border"],
+            border_width=1,
+            corner_radius=14,
+        )
+        self._item = item
+        self._client = catalog_client
+        self._cover_size = (96, 138)
+        self.grid_columnconfigure(1, weight=1)
+
+        initial_cover = _REMOTE_THUMB_CACHE.get(item.cover_url) or load_cover_ctk_image(
+            "", item.title, size=self._cover_size
+        )
+        self._cover_label = ctk.CTkLabel(
+            self,
+            text="",
+            image=initial_cover,
+            corner_radius=10,
+        )
+        self._cover_label.grid(row=0, column=0, rowspan=5, sticky="n", padx=(12, 12), pady=12)
+
+        if item.cover_url and item.cover_url not in _REMOTE_THUMB_CACHE:
+            threading.Thread(target=self._load_remote_cover, daemon=True).start()
+
+        # Title row
+        title_row = ctk.CTkFrame(self, fg_color="transparent")
+        title_row.grid(row=0, column=1, sticky="ew", padx=(0, 12), pady=(12, 2))
+        title_row.grid_columnconfigure(0, weight=1)
+
+        display_title = item.title if len(item.title) <= 50 else item.title[:47].rstrip() + "..."
+        ctk.CTkLabel(
+            title_row,
+            text=display_title,
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=PALETTE["text_primary"],
+            anchor="w",
+            wraplength=280,
+            justify="left",
+        ).grid(row=0, column=0, sticky="w")
+
+        # Badges & metadata row
+        meta_row = ctk.CTkFrame(self, fg_color="transparent")
+        meta_row.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=(2, 4))
+
+        is_airing = item.release_status == "Currently Airing"
+        rel_color = ("#059669", "#10B981") if is_airing else ("#2563EB", "#3B82F6")
+        ctk.CTkLabel(
+            meta_row,
+            text=item.release_status,
+            fg_color=rel_color,
+            text_color="#FFFFFF",
+            corner_radius=6,
+            padx=8,
+            pady=2,
+            font=ctk.CTkFont(size=11, weight="bold"),
+        ).pack(side="left")
+
+        if existing_status is not None:
+            ctk.CTkLabel(
+                meta_row,
+                text=f"In Library: {existing_status.value}",
+                fg_color=PALETTE["accent_soft"],
+                text_color=PALETTE["accent_text"],
+                corner_radius=6,
+                padx=8,
+                pady=2,
+                font=ctk.CTkFont(size=11, weight="bold"),
+            ).pack(side="left", padx=(6, 0))
+
+        meta_parts: list[str] = []
+        if item.release_year is not None:
+            meta_parts.append(str(item.release_year))
+        meta_parts.append(item.episodes_label)
+        if item.community_score is not None:
+            meta_parts.append(f"★ {item.community_score:.1f}")
+
+        ctk.CTkLabel(
+            meta_row,
+            text="  •  ".join(meta_parts),
+            font=ctk.CTkFont(size=11),
+            text_color=PALETTE["text_secondary"],
+        ).pack(side="left", padx=(8, 0))
+
+        # Genres
+        genres_text = item.genres_text or "No genres listed"
+        if len(genres_text) > 54:
+            genres_text = genres_text[:51].rstrip() + "..."
+        ctk.CTkLabel(
+            self,
+            text=genres_text,
+            font=ctk.CTkFont(size=11),
+            text_color=PALETTE["accent_text"],
+            anchor="w",
+        ).grid(row=2, column=1, sticky="ew", padx=(0, 12), pady=(0, 4))
+
+        # Synopsis
+        ctk.CTkLabel(
+            self,
+            text=item.synopsis,
+            font=ctk.CTkFont(size=12),
+            text_color=PALETTE["text_secondary"],
+            anchor="w",
+            justify="left",
+            wraplength=340,
+        ).grid(row=3, column=1, sticky="ew", padx=(0, 12), pady=(0, 8))
+
+        # Quick add buttons: Watching | Watched | Next to Watch
+        actions_row = ctk.CTkFrame(self, fg_color="transparent")
+        actions_row.grid(row=4, column=1, sticky="ew", padx=(0, 12), pady=(0, 12))
+
+        quick_options: list[tuple[str, AnimeStatus]] = [
+            ("Watching", AnimeStatus.WATCHING),
+            ("Watched", AnimeStatus.COMPLETED),
+            ("Next to Watch", AnimeStatus.PLANNED),
+        ]
+
+        for idx, (label, target_status) in enumerate(quick_options):
+            is_selected = existing_status == target_status
+            fg = STATUS_COLORS[target_status] if is_selected else PALETTE["bg_card_alt"]
+            hover = STATUS_COLORS[target_status] if is_selected else PALETTE["accent"]
+            txt = "#FFFFFF" if is_selected else PALETTE["text_primary"]
+            prefix = "✓ " if is_selected else "+ "
+
+            ctk.CTkButton(
+                actions_row,
+                text=f"{prefix}{label}",
+                height=30,
+                corner_radius=8,
+                fg_color=fg,
+                hover_color=hover,
+                text_color=txt,
+                border_width=0 if is_selected else 1,
+                border_color=PALETTE["border"],
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda s=target_status: on_quick_add(item, s),
+            ).pack(side="left", padx=(0, 6) if idx < 2 else 0)
+
+    def _load_remote_cover(self) -> None:
+        pil_img: Optional[Image.Image] = self._client.fetch_image(self._item.cover_url)
+        if pil_img is None:
+            return
+        resized = pil_img.resize(self._cover_size, Image.Resampling.LANCZOS)
+        ctk_img = ctk.CTkImage(light_image=resized, dark_image=resized, size=self._cover_size)
+        if len(_REMOTE_THUMB_CACHE) > 250:
+            _REMOTE_THUMB_CACHE.clear()
+        _REMOTE_THUMB_CACHE[self._item.cover_url] = ctk_img
+
+        try:
+            self.after(0, lambda: self._apply_cover_if_alive(ctk_img))
+        except Exception:
+            pass
+
+    def _apply_cover_if_alive(self, ctk_img: ctk.CTkImage) -> None:
+        if self.winfo_exists() and self._cover_label.winfo_exists():
+            self._cover_label.configure(image=ctk_img)
+
+
+class DiscoverView(ctk.CTkFrame):
+    """Browse currently airing and released anime and add them straight to your library."""
+
+    def __init__(
+        self,
+        master: ctk.CTkBaseClass,
+        *,
+        service: AnimeService,
+        covers_dir: Path,
+        catalog_client: Optional[AnimeCatalogClient] = None,
+        on_library_changed: Callable[[], None],
+    ) -> None:
+        super().__init__(master, fg_color="transparent", corner_radius=0)
+        self._service = service
+        self._covers_dir = covers_dir
+        self._client = catalog_client or AnimeCatalogClient()
+        self._on_library_changed = on_library_changed
+
+        self._items: list[CatalogItem] = []
+        self._current_page = 1
+        self._has_next_page = False
+        self._is_loading = False
+        self._error_message: Optional[str] = None
+        self._fetch_seq = 0
+        self._current_cols = 0
+        self._resize_after_id: Optional[str] = None
+        self._loaded_once = False
+
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        # Header
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", padx=24, pady=(20, 12))
+        header.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            header,
+            text="Discover Anime",
+            font=ctk.CTkFont(size=26, weight="bold"),
+            text_color=PALETTE["text_primary"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkLabel(
+            header,
+            text="Browse currently airing and released anime, then add them to Watching, Watched, or Next to Watch.",
+            font=ctk.CTkFont(size=13),
+            text_color=PALETTE["text_secondary"],
+            anchor="w",
+        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+
+        # Toolbar
+        toolbar = ctk.CTkFrame(
+            self,
+            fg_color=PALETTE["bg_card"],
+            border_color=PALETTE["border"],
+            border_width=1,
+            corner_radius=14,
+        )
+        toolbar.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 14))
+        toolbar.grid_columnconfigure(1, weight=1)
+
+        self._category_var = ctk.StringVar(value=CatalogCategory.AIRING.value)
+        self._category_seg = ctk.CTkSegmentedButton(
+            toolbar,
+            values=CatalogCategory.values(),
+            variable=self._category_var,
+            command=self._on_filter_changed,
+            selected_color=PALETTE["accent"],
+            selected_hover_color=PALETTE["accent_hover"],
+            unselected_color=PALETTE["bg_input"],
+            unselected_hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_primary"],
+            height=36,
+        )
+        self._category_seg.grid(row=0, column=0, padx=(12, 8), pady=12)
+
+        self._search_var = ctk.StringVar(value="")
+        self._search_entry = ctk.CTkEntry(
+            toolbar,
+            textvariable=self._search_var,
+            placeholder_text="Search anime title (press Enter)...",
+            height=36,
+            fg_color=PALETTE["bg_input"],
+            border_color=PALETTE["border"],
+        )
+        self._search_entry.grid(row=0, column=1, sticky="ew", padx=6, pady=12)
+        self._search_entry.bind("<Return>", lambda _event: self._start_new_query())
+
+        self._sort_var = ctk.StringVar(value=CatalogSort.TRENDING.value)
+        self._sort_menu = ctk.CTkOptionMenu(
+            toolbar,
+            values=CatalogSort.values(),
+            variable=self._sort_var,
+            command=self._on_filter_changed,
+            height=36,
+            width=145,
+            fg_color=PALETTE["bg_input"],
+            button_color=PALETTE["accent"],
+            button_hover_color=PALETTE["accent_hover"],
+            text_color=PALETTE["text_primary"],
+        )
+        self._sort_menu.grid(row=0, column=2, padx=6, pady=12)
+
+        ctk.CTkButton(
+            toolbar,
+            text="Search",
+            command=self._start_new_query,
+            fg_color=PALETTE["accent"],
+            hover_color=PALETTE["accent_hover"],
+            height=36,
+            width=88,
+            corner_radius=10,
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).grid(row=0, column=3, padx=(6, 12), pady=12)
+
+        # Scrollable catalog area
+        self._scroll_area = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
+        self._scroll_area.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 8))
+        self._scroll_area.bind("<Configure>", self._on_resize)
+
+        # Pagination bar
+        pager = ctk.CTkFrame(self, fg_color="transparent")
+        pager.grid(row=3, column=0, sticky="ew", padx=24, pady=(0, 14))
+        pager.grid_columnconfigure(1, weight=1)
+
+        self._prev_btn = ctk.CTkButton(
+            pager,
+            text="← Previous",
+            width=106,
+            height=32,
+            corner_radius=8,
+            fg_color=PALETTE["bg_card"],
+            hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_primary"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            command=self._prev_page,
+        )
+        self._prev_btn.grid(row=0, column=0, sticky="w")
+
+        self._page_label = ctk.CTkLabel(
+            pager,
+            text="Page 1",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=PALETTE["text_secondary"],
+        )
+        self._page_label.grid(row=0, column=1)
+
+        self._next_btn = ctk.CTkButton(
+            pager,
+            text="Next →",
+            width=106,
+            height=32,
+            corner_radius=8,
+            fg_color=PALETTE["bg_card"],
+            hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_primary"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            command=self._next_page,
+        )
+        self._next_btn.grid(row=0, column=2, sticky="e")
+        self._update_pager()
+
+    def refresh(self) -> None:
+        """Refresh catalog status badges or fetch initial page on first visit."""
+        if not self._loaded_once and not self._is_loading:
+            self._loaded_once = True
+            self.load_catalog()
+            return
+        if not self._is_loading and self._items:
+            self._render_content()
+
+    def _on_filter_changed(self, _value: str) -> None:
+        self._start_new_query()
+
+    def _start_new_query(self) -> None:
+        self._current_page = 1
+        self.load_catalog()
+
+    def _prev_page(self) -> None:
+        if self._current_page > 1 and not self._is_loading:
+            self._current_page -= 1
+            self.load_catalog()
+
+    def _next_page(self) -> None:
+        if self._has_next_page and not self._is_loading:
+            self._current_page += 1
+            self.load_catalog()
+
+    def _update_pager(self) -> None:
+        self._page_label.configure(text=f"Page {self._current_page}")
+        self._prev_btn.configure(
+            state="normal" if (self._current_page > 1 and not self._is_loading) else "disabled"
+        )
+        self._next_btn.configure(
+            state="normal" if (self._has_next_page and not self._is_loading) else "disabled"
+        )
+
+    def load_catalog(self) -> None:
+        """Fetch the active catalog page asynchronously without blocking the UI thread."""
+        self._fetch_seq += 1
+        seq = self._fetch_seq
+        self._is_loading = True
+        self._error_message = None
+        self._update_pager()
+        self._render_content()
+
+        category = CatalogCategory(self._category_var.get())
+        sort_by = CatalogSort(self._sort_var.get())
+        query = self._search_var.get()
+        page = self._current_page
+
+        def worker() -> None:
+            try:
+                items, has_next = self._client.fetch_anime(
+                    category=category,
+                    search_query=query,
+                    sort_by=sort_by,
+                    page=page,
+                    per_page=16,
+                )
+                self.after(0, lambda: self._on_fetch_success(seq, items, has_next))
+            except CatalogError as exc:
+                self.after(0, lambda: self._on_fetch_error(seq, str(exc)))
+            except Exception as exc:  # pragma: no cover - defensive guard
+                self.after(0, lambda: self._on_fetch_error(seq, f"Unexpected error: {exc}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_fetch_success(self, seq: int, items: list[CatalogItem], has_next: bool) -> None:
+        if seq != self._fetch_seq or not self.winfo_exists():
+            return
+        self._is_loading = False
+        self._items = items
+        self._has_next_page = has_next
+        self._error_message = None
+        self._update_pager()
+        self._render_content()
+
+    def _on_fetch_error(self, seq: int, message: str) -> None:
+        if seq != self._fetch_seq or not self.winfo_exists():
+            return
+        self._is_loading = False
+        self._items = []
+        self._has_next_page = False
+        self._error_message = message
+        self._update_pager()
+        self._render_content()
+
+    def _on_resize(self, _event: object) -> None:
+        if self._resize_after_id is not None:
+            self.after_cancel(self._resize_after_id)
+        self._resize_after_id = self.after(120, self._reflow_if_needed)
+
+    def _compute_columns(self) -> int:
+        width = max(self._scroll_area.winfo_width(), 640)
+        return 2 if width >= 920 else 1
+
+    def _reflow_if_needed(self) -> None:
+        self._resize_after_id = None
+        cols = self._compute_columns()
+        if cols != self._current_cols and self._items and not self._is_loading:
+            self._render_content()
+
+    def _library_status_index(self) -> dict[str, tuple[int, AnimeStatus]]:
+        """Map lowercase titles in the user's library to `(id, status)`."""
+        entries = self._service.list_anime()
+        return {
+            entry.title.strip().lower(): (int(entry.id), entry.status)
+            for entry in entries
+            if entry.id is not None
+        }
+
+    def _handle_quick_add(self, item: CatalogItem, target_status: AnimeStatus) -> None:
+        """Add the selected catalog anime (or update its status) and cache its cover locally."""
+        existing_map = self._library_status_index()
+        existing = existing_map.get(item.title.strip().lower())
+
+        if existing is not None:
+            anime_id, _current_status = existing
+            entry = self._service.get_anime(anime_id)
+            if entry is not None:
+                new_watched = entry.watched_episodes
+                if target_status == AnimeStatus.COMPLETED and entry.total_episodes is not None:
+                    new_watched = entry.total_episodes
+                self._service.update_anime(
+                    anime_id,
+                    title=entry.title,
+                    genre=entry.genre,
+                    release_year=entry.release_year,
+                    total_episodes=entry.total_episodes,
+                    watched_episodes=new_watched,
+                    status=target_status,
+                    personal_rating=entry.personal_rating,
+                    cover_image=entry.cover_image,
+                    notes=entry.notes,
+                    is_favorite=entry.is_favorite,
+                )
+        else:
+            watched = item.total_episodes if (target_status == AnimeStatus.COMPLETED and item.total_episodes) else 0
+            created = self._service.add_anime(
+                title=item.title,
+                genre=item.genres_text,
+                release_year=item.release_year,
+                total_episodes=item.total_episodes,
+                watched_episodes=watched,
+                status=target_status,
+                cover_image="",
+                notes=item.synopsis if item.synopsis != "No synopsis available." else "",
+            )
+            # Download cover image in the background so the UI feels instantaneous.
+            if created.id is not None and item.cover_url:
+                created_id = created.id
+                threading.Thread(
+                    target=self._download_and_attach_cover,
+                    args=(created_id, item),
+                    daemon=True,
+                ).start()
+
+        self._on_library_changed()
+        self._render_content()
+
+    def _download_and_attach_cover(self, anime_id: int, item: CatalogItem) -> None:
+        local_path = self._client.download_cover_to_disk(
+            cover_url=item.cover_url,
+            covers_dir=self._covers_dir,
+            external_id=item.external_id,
+            title=item.title,
+        )
+        if not local_path:
+            return
+        entry = self._service.get_anime(anime_id)
+        if entry is None:
+            return
+        self._service.update_anime(
+            anime_id,
+            title=entry.title,
+            genre=entry.genre,
+            release_year=entry.release_year,
+            total_episodes=entry.total_episodes,
+            watched_episodes=entry.watched_episodes,
+            status=entry.status,
+            personal_rating=entry.personal_rating,
+            cover_image=local_path,
+            notes=entry.notes,
+            is_favorite=entry.is_favorite,
+        )
+        try:
+            self.after(0, self._on_library_changed)
+        except Exception:
+            pass
+
+    def _render_content(self) -> None:
+        for child in self._scroll_area.winfo_children():
+            child.destroy()
+
+        for col in range(2):
+            self._scroll_area.grid_columnconfigure(col, weight=0, uniform="")
+
+        if self._is_loading:
+            self._scroll_area.grid_columnconfigure(0, weight=1)
+            EmptyState(
+                self._scroll_area,
+                title="Loading anime catalog...",
+                message=f"Fetching {self._category_var.get().lower()} titles.",
+            ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+            return
+
+        if self._error_message:
+            self._scroll_area.grid_columnconfigure(0, weight=1)
+            EmptyState(
+                self._scroll_area,
+                title="Unable to load online catalog",
+                message=self._error_message,
+                primary_text="Retry",
+                on_primary=self.load_catalog,
+            ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+            return
+
+        if not self._items:
+            self._scroll_area.grid_columnconfigure(0, weight=1)
+            EmptyState(
+                self._scroll_area,
+                title="No anime found",
+                message="Try a different search term or switch between Currently Airing and Released Anime.",
+                primary_text="Reset Search",
+                on_primary=self._reset_search,
+            ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+            return
+
+        cols = self._compute_columns()
+        self._current_cols = cols
+        for col in range(cols):
+            self._scroll_area.grid_columnconfigure(col, weight=1, uniform="catalog_cards")
+
+        status_index = self._library_status_index()
+        for idx, item in enumerate(self._items):
+            row = idx // cols
+            col = idx % cols
+            existing = status_index.get(item.title.strip().lower())
+            existing_status = existing[1] if existing is not None else None
+
+            card = CatalogCard(
+                self._scroll_area,
+                item=item,
+                existing_status=existing_status,
+                catalog_client=self._client,
+                on_quick_add=self._handle_quick_add,
+            )
+            card.grid(row=row, column=col, sticky="nsew", padx=6, pady=(0, 12))
+
+    def _reset_search(self) -> None:
+        self._search_var.set("")
+        self._start_new_query()
