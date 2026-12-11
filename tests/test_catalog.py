@@ -18,11 +18,16 @@ from anitrack.catalog import (  # noqa: E402
     AnimeCatalogClient,
     CatalogCategory,
     CatalogError,
+    CatalogItem,
     CatalogSort,
     MAX_JSON_BYTES,
     clean_synopsis,
+    deduplicate_catalog_items,
     is_safe_https_url,
     parse_anilist_media,
+    parse_jikan_media,
+    parse_kitsu_media,
+    parse_shikimori_media,
 )
 from anitrack.models import MediaType  # noqa: E402
 
@@ -198,6 +203,128 @@ class TestCatalogClient(unittest.TestCase):
         with patch("anitrack.catalog._SAFE_OPENER.open", return_value=oversized_resp):
             with self.assertRaises(CatalogError):
                 client.fetch_anime(category=CatalogCategory.AIRING)
+
+        self.assertFalse(is_safe_https_url("https://secret.internal/data"))
+        self.assertFalse(is_safe_https_url("https://nas.local/cover.jpg"))
+
+    def test_multi_source_parsers_and_deduplication(self) -> None:
+        anilist_item = CatalogItem(
+            external_id=21,
+            title="ONE PIECE",
+            genres=["Action", "Adventure"],
+            release_year=1999,
+            total_episodes=None,
+            release_status="Currently Airing",
+            community_score=8.7,
+            cover_url="https://s4.anilist.co/onepiece.jpg",
+            synopsis="No synopsis available.",
+            media_type=MediaType.ANIME,
+            sources=("AniList",),
+        )
+        kitsu_item = parse_kitsu_media(
+            {
+                "id": "12",
+                "attributes": {
+                    "canonicalTitle": "One Piece",
+                    "titles": {"en": "One Piece"},
+                    "episodeCount": None,
+                    "averageRating": "84.0",
+                    "startDate": "1999-10-20",
+                    "status": "current",
+                    "synopsis": "Gol D. Roger treasure hunt.",
+                    "posterImage": {"medium": "https://media.kitsu.app/onepiece.jpg"},
+                },
+                "relationships": {"genres": {"data": [{"id": "1"}]}},
+            },
+            genres_by_id={"1": "Fantasy"},
+            media_type=MediaType.ANIME,
+        )
+        shikimori_item = parse_shikimori_media(
+            {
+                "id": 21,
+                "name": "One Piece!",
+                "status": "ongoing",
+                "episodes": 0,
+                "score": "8.72",
+                "aired_on": "1999-10-20",
+                "image": {"original": "/system/animes/original/21.jpg"},
+            },
+            media_type=MediaType.ANIME,
+        )
+        jikan_item = parse_jikan_media(
+            {
+                "mal_id": 21,
+                "title": "One Piece",
+                "status": "Currently Airing",
+                "episodes": None,
+                "year": 1999,
+                "score": 8.72,
+                "genres": [{"name": "Action"}],
+                "synopsis": "MAL synopsis.",
+                "images": {"jpg": {"large_image_url": "https://cdn.myanimelist.net/onepiece.jpg"}},
+            },
+            media_type=MediaType.ANIME,
+        )
+
+        deduped = deduplicate_catalog_items([anilist_item, kitsu_item, shikimori_item, jikan_item])
+        self.assertEqual(len(deduped), 1)
+        merged = deduped[0]
+        self.assertEqual(merged.sources, ("AniList", "Kitsu", "Shikimori", "MAL"))
+        # Synopsis was filled from Kitsu because AniList had "No synopsis available."
+        self.assertEqual(merged.synopsis, "Gol D. Roger treasure hunt.")
+        self.assertEqual(merged.cover_url, "https://s4.anilist.co/onepiece.jpg")
+
+    def test_multi_source_fetch_tolerates_partial_source_failure(self) -> None:
+        client = AnimeCatalogClient()
+        sample_a = CatalogItem(
+            external_id=1,
+            title="Show Alpha",
+            genres=["Action"],
+            release_year=2025,
+            total_episodes=12,
+            release_status="Released",
+            community_score=8.1,
+            cover_url="",
+            synopsis="Alpha",
+            sources=("AniList",),
+        )
+        sample_b = CatalogItem(
+            external_id=2,
+            title="Show Alpha",
+            genres=["Action"],
+            release_year=2025,
+            total_episodes=12,
+            release_status="Released",
+            community_score=8.2,
+            cover_url="",
+            synopsis="Alpha from Kitsu",
+            sources=("Kitsu",),
+        )
+        sample_c = CatalogItem(
+            external_id=3,
+            title="Show Beta",
+            genres=["Drama"],
+            release_year=2026,
+            total_episodes=None,
+            release_status="Currently Airing",
+            community_score=8.5,
+            cover_url="",
+            synopsis="Beta",
+            sources=("Shikimori",),
+        )
+
+        with (
+            patch.object(client, "_fetch_anilist", return_value=([sample_a], True)),
+            patch.object(client, "_fetch_kitsu", return_value=([sample_b], False)),
+            patch.object(client, "_fetch_shikimori", return_value=([sample_c], False)),
+            patch.object(client, "_fetch_jikan", side_effect=TimeoutError("timed out")),
+        ):
+            items, has_next = client.fetch_anime(category=CatalogCategory.AIRING)
+
+        self.assertTrue(has_next)
+        self.assertEqual([i.title for i in items], ["Show Alpha", "Show Beta"])
+        self.assertEqual(items[0].sources, ("AniList", "Kitsu"))
+        self.assertEqual(client.last_active_sources, ["AniList", "Kitsu", "Shikimori"])
 
 
 if __name__ == "__main__":

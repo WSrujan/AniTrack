@@ -9,6 +9,9 @@ from PIL import Image, ImageDraw, ImageFont, UnidentifiedImageError
 
 from anitrack.models import AnimeStatus
 
+# Cap decoded image pixel count (~40 MP) to guard against decompression bombs.
+Image.MAX_IMAGE_PIXELS = 40_000_000
+
 # Tuples follow CustomTkinter's (light_mode_color, dark_mode_color) convention.
 PALETTE = {
     "bg_window": ("#F5F3FF", "#0E0D16"),
@@ -99,7 +102,7 @@ def load_cover_ctk_image(
     if normalized and "\x00" not in normalized:
         path = Path(normalized)
         try:
-            if path.is_file() and path.stat().st_size <= MAX_LOCAL_COVER_BYTES:
+            if not path.is_symlink() and path.is_file() and path.stat().st_size <= MAX_LOCAL_COVER_BYTES:
                 with Image.open(path) as loaded:
                     pil_img = loaded.convert("RGB").resize(size, Image.Resampling.LANCZOS)
         except (OSError, UnidentifiedImageError, Image.DecompressionBombError, ValueError):
@@ -121,3 +124,23 @@ def load_cover_ctk_image(
 def clear_cover_cache() -> None:
     """Clear the cached cover images (e.g. after editing an entry's cover)."""
     _COVER_CACHE.clear()
+
+
+def refresh_scroll_region(scrollable: ctk.CTkScrollableFrame, *, reset_top: bool = False) -> None:
+    """Safely recalculate a CTkScrollableFrame canvas scrollregion after layout changes."""
+
+    def _apply() -> None:
+        try:
+            if not scrollable.winfo_exists():
+                return
+            canvas = scrollable._parent_canvas  # noqa: SLF001 - CTk internal canvas
+            scrollable.update_idletasks()
+            bbox = canvas.bbox("all")
+            if bbox is not None:
+                canvas.configure(scrollregion=bbox)
+            if reset_top:
+                canvas.yview_moveto(0.0)
+        except Exception:
+            pass
+
+    scrollable.after_idle(_apply)

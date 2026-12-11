@@ -49,6 +49,7 @@ class AnimeDatabase:
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA secure_delete = ON;")
             yield conn
             conn.commit()
         except Exception:

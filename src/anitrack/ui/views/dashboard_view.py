@@ -11,7 +11,7 @@ from anitrack.service import AnimeService
 from anitrack.ui.components.anime_card import AnimeCard
 from anitrack.ui.components.empty_state import EmptyState
 from anitrack.ui.components.stat_card import StatCard
-from anitrack.ui.theme import PALETTE, STATUS_COLORS
+from anitrack.ui.theme import PALETTE, STATUS_COLORS, refresh_scroll_region
 
 
 class DashboardView(ctk.CTkScrollableFrame):
@@ -158,7 +158,7 @@ class DashboardView(ctk.CTkScrollableFrame):
         self._recent_container = ctk.CTkFrame(self, fg_color="transparent")
         self._recent_container.grid(row=5, column=0, sticky="ew", padx=24, pady=(0, 24))
 
-        self.bind("<Configure>", self._on_resize)
+        self.bind("<Configure>", self._on_resize, add=True)
         self.refresh()
 
     def _on_resize(self, _event: object) -> None:
@@ -220,14 +220,15 @@ class DashboardView(ctk.CTkScrollableFrame):
                 self._recent_container.grid_columnconfigure(0, weight=1)
                 self._empty_state = EmptyState(
                     self._recent_container,
-                    title="Your anime library is empty",
-                    message="Add an anime manually or browse currently airing and released shows in Discover.",
-                    primary_text="+ Add First Anime",
+                    title="Your library is empty",
+                    message="Add an anime or manga manually, or browse airing and released titles in Discover.",
+                    primary_text="+ Add First Entry",
                     on_primary=self._on_add_anime,
                     secondary_text="Browse Airing & Released",
                     on_secondary=self._on_open_discover,
                 )
                 self._empty_state.grid(row=0, column=0, sticky="ew")
+            refresh_scroll_region(self, reset_top=True)
             return
 
         if self._empty_state is not None:
@@ -273,3 +274,5 @@ class DashboardView(ctk.CTkScrollableFrame):
             if self._card_positions.get(anime.id) != pos_key:
                 card.grid(row=row, column=col, sticky="ew", padx=padx, pady=(0, 12))
                 self._card_positions[anime.id] = pos_key
+
+        refresh_scroll_region(self)

@@ -10,7 +10,7 @@ from anitrack.models import AnimeStatus
 from anitrack.service import AnimeService
 from anitrack.ui.components.empty_state import EmptyState
 from anitrack.ui.components.stat_card import StatCard
-from anitrack.ui.theme import PALETTE, STATUS_COLORS
+from anitrack.ui.theme import PALETTE, STATUS_COLORS, refresh_scroll_region
 
 
 class StatisticsView(ctk.CTkScrollableFrame):
@@ -115,7 +115,7 @@ class StatisticsView(ctk.CTkScrollableFrame):
         self._genres_panel.grid_columnconfigure(0, weight=1)
 
         self._init_status_panel()
-        self.bind("<Configure>", self._on_resize)
+        self.bind("<Configure>", self._on_resize, add=True)
         self.refresh()
 
     def _init_status_panel(self) -> None:
@@ -223,6 +223,7 @@ class StatisticsView(ctk.CTkScrollableFrame):
 
         self._render_status_panel(stats.status_breakdown)
         self._render_genres_panel(stats.favorite_genres)
+        refresh_scroll_region(self)
 
     def _render_status_panel(self, breakdown: list) -> None:
         for status, count, pct in breakdown:

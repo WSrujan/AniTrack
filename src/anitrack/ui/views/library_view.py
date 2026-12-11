@@ -10,7 +10,7 @@ from anitrack.models import Anime, AnimeStatus, MediaType, SortOption
 from anitrack.service import AnimeService
 from anitrack.ui.components.anime_card import AnimeCard
 from anitrack.ui.components.empty_state import EmptyState
-from anitrack.ui.theme import PALETTE
+from anitrack.ui.theme import PALETTE, refresh_scroll_region
 
 
 class LibraryView(ctk.CTkFrame):
@@ -190,7 +190,7 @@ class LibraryView(ctk.CTkFrame):
         # Scrollable cards area
         self._scroll_area = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
         self._scroll_area.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 14))
-        self._scroll_area.bind("<Configure>", self._on_resize)
+        self._scroll_area.bind("<Configure>", self._on_resize, add=True)
 
         self.refresh()
 
@@ -302,9 +302,9 @@ class LibraryView(ctk.CTkFrame):
                 if is_db_empty:
                     self._empty_state = EmptyState(
                         self._scroll_area,
-                        title="No anime in your library yet",
-                        message="Add your first anime manually or browse currently airing and released anime in Discover.",
-                        primary_text="+ Add Anime",
+                        title="No anime or manga in your library yet",
+                        message="Add your first entry manually or browse airing, publishing, and released titles in Discover.",
+                        primary_text="+ Add Entry",
                         on_primary=self._on_add_anime,
                         secondary_text="Browse Airing & Released",
                         on_secondary=self._on_open_discover,
@@ -312,12 +312,13 @@ class LibraryView(ctk.CTkFrame):
                 else:
                     self._empty_state = EmptyState(
                         self._scroll_area,
-                        title="No matching anime found",
-                        message="Try adjusting your search keywords, status filter, or favorite toggle.",
-                        primary_text="Clear Filters" if self._has_active_filters() else "+ Add Anime",
+                        title="No matching entries found",
+                        message="Try adjusting your search keywords, type, status filter, or favorite toggle.",
+                        primary_text="Clear Filters" if self._has_active_filters() else "+ Add Entry",
                         on_primary=self.clear_filters if self._has_active_filters() else self._on_add_anime,
                     )
                 self._empty_state.grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+            refresh_scroll_region(self._scroll_area, reset_top=True)
             return
 
         if self._empty_state is not None:
@@ -360,3 +361,5 @@ class LibraryView(ctk.CTkFrame):
             if self._card_positions.get(anime.id) != pos_key:
                 card.grid(row=row, column=col, sticky="ew", padx=6, pady=(0, 12))
                 self._card_positions[anime.id] = pos_key
+
+        refresh_scroll_region(self._scroll_area)

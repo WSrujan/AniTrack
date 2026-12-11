@@ -203,14 +203,20 @@ class AniTrackApp(ctk.CTk):
 
         for view in self._views.values():
             view.grid(row=0, column=0, sticky="nsew")
+            view.grid_remove()
 
     def _switch_view(self, view_name: str) -> None:
         self._active_view_name = view_name
+        for name, view in self._views.items():
+            if name == view_name:
+                view.grid(row=0, column=0, sticky="nsew")
+            else:
+                view.grid_remove()
+
         target_view = self._views[view_name]
         if view_name in self._dirty_views or view_name == "discover":
             self._dirty_views.discard(view_name)
             target_view.refresh()
-        target_view.tkraise()
 
         for key, btn in self._nav_buttons.items():
             if key == view_name:

@@ -1,18 +1,21 @@
-"""Online anime catalog client for discovering currently airing and released anime.
+"""Multi-source online catalog client for discovering currently airing/publishing and released anime & manga.
 
-Uses AniList's public GraphQL endpoint without requiring an API key.
+Aggregates public endpoints (AniList, Kitsu, Shikimori, and Jikan/MyAnimeList)
+concurrently without requiring API keys, and deduplicates results across sources.
 """
 
 from __future__ import annotations
 
+import concurrent.futures
 import html
 import ipaddress
 import json
 import re
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from io import BytesIO
 from pathlib import Path
@@ -23,62 +26,21 @@ from PIL import Image, UnidentifiedImageError
 from anitrack.models import MediaType
 
 ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
+KITSU_API_BASE = "https://kitsu.io/api/edge"
+SHIKIMORI_API_BASE = "https://shikimori.one/api"
+SHIKIMORI_WEB_BASE = "https://shikimori.one"
+JIKAN_API_BASE = "https://api.jikan.moe/v4"
+
 USER_AGENT = "AniTrack/1.0 (+https://github.com/WSrujan/AniTrack)"
 MAX_JSON_BYTES = 2 * 1024 * 1024  # 2 MiB upper bound on API responses
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MiB upper bound on remote cover images
 MAX_SEARCH_LENGTH = 120
 
+Image.MAX_IMAGE_PIXELS = 40_000_000
+
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
-
-
-def is_safe_https_url(url: str) -> bool:
-    """Validate that a remote URL uses HTTPS and does not target local/private hosts."""
-    if not url or any(ch.isspace() for ch in url):
-        return False
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme.lower() != "https" or not parsed.netloc:
-        return False
-    if parsed.username or parsed.password:
-        return False
-    hostname = (parsed.hostname or "").strip().lower()
-    if not hostname or hostname in {"localhost", "localhost.localdomain"}:
-        return False
-    try:
-        ip = ipaddress.ip_address(hostname)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return False
-    except ValueError:
-        pass
-    return True
-
-
-class _SafeHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Rejects HTTP redirects to non-HTTPS or private/loopback addresses."""
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> Optional[urllib.request.Request]:
-        if not is_safe_https_url(newurl):
-            raise urllib.error.URLError("Blocked unsafe redirect target.")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-_SAFE_OPENER = urllib.request.build_opener(_SafeHTTPSRedirectHandler())
-
-
-def _read_bounded(response: Any, max_bytes: int) -> bytes:
-    """Read up to `max_bytes` from an HTTP response, raising ValueError if exceeded."""
-    data = response.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise ValueError(f"Remote response exceeded {max_bytes} bytes limit.")
-    return bytes(data)
+_TITLE_NORM_RE = re.compile(r"[^a-z0-9]+")
 
 
 class CatalogCategory(str, Enum):
@@ -107,19 +69,40 @@ class CatalogSort(str, Enum):
         return [item.value for item in cls]
 
 
-_SORT_MAPPING: dict[CatalogSort, list[str]] = {
+_ANILIST_SORT_MAPPING: dict[CatalogSort, list[str]] = {
     CatalogSort.TRENDING: ["TRENDING_DESC", "POPULARITY_DESC"],
     CatalogSort.POPULAR: ["POPULARITY_DESC"],
     CatalogSort.TOP_RATED: ["SCORE_DESC", "POPULARITY_DESC"],
     CatalogSort.NEWEST: ["START_DATE_DESC", "POPULARITY_DESC"],
 }
 
-_STATUS_MAPPING: dict[CatalogCategory, str] = {
+_KITSU_SORT_MAPPING: dict[CatalogSort, str] = {
+    CatalogSort.TRENDING: "-userCount",
+    CatalogSort.POPULAR: "-userCount",
+    CatalogSort.TOP_RATED: "-averageRating",
+    CatalogSort.NEWEST: "-startDate",
+}
+
+_SHIKIMORI_SORT_MAPPING: dict[CatalogSort, str] = {
+    CatalogSort.TRENDING: "popularity",
+    CatalogSort.POPULAR: "popularity",
+    CatalogSort.TOP_RATED: "ranked",
+    CatalogSort.NEWEST: "aired_on",
+}
+
+_JIKAN_SORT_MAPPING: dict[CatalogSort, tuple[str, str]] = {
+    CatalogSort.TRENDING: ("members", "desc"),
+    CatalogSort.POPULAR: ("popularity", "asc"),
+    CatalogSort.TOP_RATED: ("score", "desc"),
+    CatalogSort.NEWEST: ("start_date", "desc"),
+}
+
+_ANILIST_STATUS_MAPPING: dict[CatalogCategory, str] = {
     CatalogCategory.AIRING: "RELEASING",
     CatalogCategory.RELEASED: "FINISHED",
 }
 
-_CATALOG_QUERY = """
+_ANILIST_QUERY = """
 query DiscoverMedia(
   $page: Int,
   $perPage: Int,
@@ -164,6 +147,63 @@ query DiscoverMedia(
 """
 
 
+def is_safe_https_url(url: str) -> bool:
+    """Validate that a remote URL uses HTTPS and does not target local/private hosts."""
+    if not url or any(ch.isspace() for ch in url):
+        return False
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    hostname = (parsed.hostname or "").strip().lower()
+    if (
+        not hostname
+        or hostname in {"localhost", "localhost.localdomain"}
+        or hostname.endswith((".local", ".internal", ".localhost"))
+    ):
+        return False
+    try:
+        ip = ipaddress.ip_address(hostname)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+class _SafeHTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Rejects HTTP redirects to non-HTTPS or private/loopback addresses."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> Optional[urllib.request.Request]:
+        if not is_safe_https_url(newurl):
+            raise urllib.error.URLError("Blocked unsafe redirect target.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_SSL_CONTEXT = ssl.create_default_context()
+_SAFE_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPSHandler(context=_SSL_CONTEXT),
+    _SafeHTTPSRedirectHandler(),
+)
+
+
+def _read_bounded(response: Any, max_bytes: int) -> bytes:
+    """Read up to `max_bytes` from an HTTP response, raising ValueError if exceeded."""
+    data = response.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"Remote response exceeded {max_bytes} bytes limit.")
+    return bytes(data)
+
+
 class CatalogError(RuntimeError):
     """Raised when fetching the remote anime/manga catalog fails."""
 
@@ -182,6 +222,12 @@ class CatalogItem:
     cover_url: str
     synopsis: str
     media_type: MediaType = MediaType.ANIME
+    sources: tuple[str, ...] = ("AniList",)
+
+    @property
+    def unique_key(self) -> tuple[MediaType, str]:
+        """Return a stable deduplication/UI key `(media_type, normalized_title)`."""
+        return (self.media_type, normalize_title_key(self.title) or str(self.external_id))
 
     @property
     def genres_text(self) -> str:
@@ -201,6 +247,11 @@ class CatalogItem:
         return f"{self.total_episodes} {unit}"
 
 
+def normalize_title_key(title: str) -> str:
+    """Normalize a title for cross-source deduplication."""
+    return _TITLE_NORM_RE.sub(" ", title.lower()).strip()
+
+
 def clean_synopsis(raw_text: Optional[str], max_length: int = 220) -> str:
     """Strip HTML tags/entities and truncate long synopses cleanly."""
     if not raw_text:
@@ -208,9 +259,21 @@ def clean_synopsis(raw_text: Optional[str], max_length: int = 220) -> str:
     stripped = _HTML_TAG_RE.sub(" ", raw_text)
     unescaped = html.unescape(stripped)
     normalized = " ".join(unescaped.split())
+    if not normalized:
+        return "No synopsis available."
     if len(normalized) <= max_length:
         return normalized
     return normalized[: max_length - 3].rstrip() + "..."
+
+
+def _extract_year(date_str: Optional[str]) -> Optional[int]:
+    if not date_str or len(date_str) < 4:
+        return None
+    try:
+        year = int(date_str[:4])
+        return year if 1917 <= year <= 2100 else None
+    except ValueError:
+        return None
 
 
 def parse_anilist_media(item: dict[str, Any], *, media_type: MediaType = MediaType.ANIME) -> CatalogItem:
@@ -252,49 +315,251 @@ def parse_anilist_media(item: dict[str, Any], *, media_type: MediaType = MediaTy
         cover_url=cover_url,
         synopsis=clean_synopsis(item.get("description")),
         media_type=media_type,
+        sources=("AniList",),
     )
 
 
-class AnimeCatalogClient:
-    """Fetches currently airing/publishing and released anime & manga from AniList GraphQL."""
+def parse_kitsu_media(
+    item: dict[str, Any],
+    *,
+    genres_by_id: Optional[dict[str, str]] = None,
+    media_type: MediaType = MediaType.ANIME,
+) -> CatalogItem:
+    """Convert one Kitsu JSON:API resource object into a CatalogItem."""
+    attrs = item.get("attributes") or {}
+    titles = attrs.get("titles") or {}
+    title = str(
+        titles.get("en")
+        or titles.get("en_us")
+        or attrs.get("canonicalTitle")
+        or titles.get("en_jp")
+        or "Untitled"
+    ).strip()
 
-    def __init__(self, endpoint: str = ANILIST_GRAPHQL_URL, timeout: float = 12.0) -> None:
+    raw_status = str(attrs.get("status") or "").lower()
+    if raw_status == "current":
+        release_status = "Publishing" if media_type == MediaType.MANGA else "Currently Airing"
+    else:
+        release_status = "Released"
+
+    raw_units = attrs.get("chapterCount") if media_type == MediaType.MANGA else attrs.get("episodeCount")
+    total_episodes = int(raw_units) if isinstance(raw_units, int) and raw_units > 0 else None
+
+    raw_rating = attrs.get("averageRating")
+    community_score: Optional[float] = None
+    if raw_rating is not None:
+        try:
+            community_score = round(float(raw_rating) / 10.0, 1)
+        except (TypeError, ValueError):
+            community_score = None
+
+    poster = attrs.get("posterImage") or {}
+    raw_cover = str(poster.get("medium") or poster.get("large") or poster.get("small") or "").strip()
+    cover_url = raw_cover if is_safe_https_url(raw_cover) else ""
+
+    genres: list[str] = []
+    if genres_by_id:
+        rel_data = ((item.get("relationships") or {}).get("genres") or {}).get("data") or []
+        for g_ref in rel_data:
+            g_name = genres_by_id.get(str(g_ref.get("id", "")))
+            if g_name:
+                genres.append(g_name)
+
+    return CatalogItem(
+        external_id=int(item["id"]),
+        title=title,
+        genres=genres,
+        release_year=_extract_year(attrs.get("startDate")),
+        total_episodes=total_episodes,
+        release_status=release_status,
+        community_score=community_score,
+        cover_url=cover_url,
+        synopsis=clean_synopsis(attrs.get("synopsis")),
+        media_type=media_type,
+        sources=("Kitsu",),
+    )
+
+
+def parse_shikimori_media(item: dict[str, Any], *, media_type: MediaType = MediaType.ANIME) -> CatalogItem:
+    """Convert one Shikimori REST entry into a CatalogItem."""
+    title = str(item.get("name") or "Untitled").strip()
+
+    raw_status = str(item.get("status") or "").lower()
+    if raw_status == "ongoing":
+        release_status = "Publishing" if media_type == MediaType.MANGA else "Currently Airing"
+    else:
+        release_status = "Released"
+
+    raw_units = item.get("chapters") if media_type == MediaType.MANGA else item.get("episodes")
+    total_episodes = int(raw_units) if isinstance(raw_units, int) and raw_units > 0 else None
+
+    community_score: Optional[float] = None
+    raw_score = item.get("score")
+    if raw_score is not None:
+        try:
+            parsed_score = float(raw_score)
+            if parsed_score > 0:
+                community_score = round(parsed_score, 1)
+        except (TypeError, ValueError):
+            community_score = None
+
+    img_obj = item.get("image") or {}
+    rel_img = str(img_obj.get("original") or img_obj.get("preview") or "").strip()
+    cover_url = ""
+    if rel_img.startswith("/"):
+        candidate = f"{SHIKIMORI_WEB_BASE}{rel_img}"
+        if is_safe_https_url(candidate):
+            cover_url = candidate
+    elif is_safe_https_url(rel_img):
+        cover_url = rel_img
+
+    return CatalogItem(
+        external_id=int(item["id"]),
+        title=title,
+        genres=[],
+        release_year=_extract_year(item.get("aired_on")),
+        total_episodes=total_episodes,
+        release_status=release_status,
+        community_score=community_score,
+        cover_url=cover_url,
+        synopsis="No synopsis available.",
+        media_type=media_type,
+        sources=("Shikimori",),
+    )
+
+
+def parse_jikan_media(item: dict[str, Any], *, media_type: MediaType = MediaType.ANIME) -> CatalogItem:
+    """Convert one Jikan (MyAnimeList) v4 media object into a CatalogItem."""
+    title = str(item.get("title_english") or item.get("title") or "Untitled").strip()
+
+    raw_status = str(item.get("status") or "").lower()
+    if "airing" in raw_status or "publishing" in raw_status:
+        release_status = "Publishing" if media_type == MediaType.MANGA else "Currently Airing"
+    else:
+        release_status = "Released"
+
+    raw_units = item.get("chapters") if media_type == MediaType.MANGA else item.get("episodes")
+    total_episodes = int(raw_units) if isinstance(raw_units, int) and raw_units > 0 else None
+
+    year = item.get("year")
+    if year is None:
+        aired = item.get("aired") or item.get("published") or {}
+        year = _extract_year(aired.get("from"))
+
+    raw_score = item.get("score")
+    community_score: Optional[float] = None
+    if raw_score is not None:
+        try:
+            community_score = round(float(raw_score), 1)
+        except (TypeError, ValueError):
+            community_score = None
+
+    images = (item.get("images") or {}).get("jpg") or {}
+    raw_cover = str(images.get("large_image_url") or images.get("image_url") or "").strip()
+    cover_url = raw_cover if is_safe_https_url(raw_cover) else ""
+
+    genres = [str(g.get("name", "")).strip() for g in (item.get("genres") or []) if g.get("name")]
+
+    return CatalogItem(
+        external_id=int(item["mal_id"]),
+        title=title,
+        genres=genres,
+        release_year=int(year) if isinstance(year, int) else None,
+        total_episodes=total_episodes,
+        release_status=release_status,
+        community_score=community_score,
+        cover_url=cover_url,
+        synopsis=clean_synopsis(item.get("synopsis")),
+        media_type=media_type,
+        sources=("MAL",),
+    )
+
+
+def deduplicate_catalog_items(items: list[CatalogItem]) -> list[CatalogItem]:
+    """Deduplicate catalog entries across multiple sources and merge richest metadata."""
+    merged: dict[tuple[MediaType, str], CatalogItem] = {}
+
+    for item in items:
+        key = item.unique_key
+        existing = merged.get(key)
+        if existing is None:
+            merged[key] = item
+            continue
+
+        # Merge missing metadata from secondary source without losing primary fields.
+        combined_sources = tuple(dict.fromkeys([*existing.sources, *item.sources]))
+        merged_genres = existing.genres if existing.genres else item.genres
+        merged_year = existing.release_year if existing.release_year is not None else item.release_year
+        merged_total = existing.total_episodes if existing.total_episodes is not None else item.total_episodes
+        merged_score = existing.community_score if existing.community_score is not None else item.community_score
+        merged_cover = existing.cover_url if existing.cover_url else item.cover_url
+        merged_synopsis = (
+            existing.synopsis
+            if existing.synopsis and existing.synopsis != "No synopsis available."
+            else item.synopsis
+        )
+
+        merged[key] = replace(
+            existing,
+            genres=merged_genres,
+            release_year=merged_year,
+            total_episodes=merged_total,
+            community_score=merged_score,
+            cover_url=merged_cover,
+            synopsis=merged_synopsis,
+            sources=combined_sources,
+        )
+
+    return list(merged.values())
+
+
+class AnimeCatalogClient:
+    """Aggregates currently airing/publishing and released anime & manga across multiple sources."""
+
+    def __init__(self, endpoint: str = ANILIST_GRAPHQL_URL, timeout: float = 10.0) -> None:
         if not is_safe_https_url(endpoint):
             raise ValueError("Catalog endpoint must be a valid public HTTPS URL.")
         self.endpoint = endpoint
         self.timeout = timeout
+        self.last_active_sources: list[str] = []
 
-    def fetch_anime(
+    def _get_json(self, url: str, *, accept: str = "application/json", timeout: Optional[float] = None) -> Any:
+        if not is_safe_https_url(url):
+            raise CatalogError("Blocked unsafe catalog URL.")
+        req = urllib.request.Request(
+            url,
+            headers={"Accept": accept, "User-Agent": USER_AGENT},
+            method="GET",
+        )
+        with _SAFE_OPENER.open(req, timeout=timeout or self.timeout) as response:
+            raw_bytes = _read_bounded(response, MAX_JSON_BYTES)
+            return json.loads(raw_bytes.decode("utf-8"))
+
+    def _fetch_anilist(
         self,
         *,
-        media_type: MediaType = MediaType.ANIME,
-        category: CatalogCategory = CatalogCategory.AIRING,
-        search_query: str = "",
-        sort_by: CatalogSort = CatalogSort.TRENDING,
-        page: int = 1,
-        per_page: int = 18,
+        media_type: MediaType,
+        category: CatalogCategory,
+        search_query: str,
+        sort_by: CatalogSort,
+        page: int,
+        per_page: int,
     ) -> tuple[list[CatalogItem], bool]:
-        """Fetch a page of currently airing/publishing or released anime/manga.
-
-        Returns `(items, has_next_page)`.
-        """
-        clean_search = " ".join(search_query.strip().split())[:MAX_SEARCH_LENGTH]
-        sort_list = list(_SORT_MAPPING.get(sort_by, ["POPULARITY_DESC"]))
-        if clean_search and "SEARCH_MATCH" not in sort_list:
+        sort_list = list(_ANILIST_SORT_MAPPING.get(sort_by, ["POPULARITY_DESC"]))
+        if search_query and "SEARCH_MATCH" not in sort_list:
             sort_list = ["SEARCH_MATCH", *sort_list]
 
-        bounded_page = max(1, min(page, 1000))
         variables: dict[str, Any] = {
-            "page": bounded_page,
-            "perPage": max(1, min(per_page, 30)),
+            "page": page,
+            "perPage": per_page,
             "mediaType": "MANGA" if media_type == MediaType.MANGA else "ANIME",
-            "status": _STATUS_MAPPING[category],
+            "status": _ANILIST_STATUS_MAPPING[category],
             "sort": sort_list,
         }
-        if clean_search:
-            variables["search"] = clean_search
+        if search_query:
+            variables["search"] = search_query
 
-        payload = json.dumps({"query": _CATALOG_QUERY, "variables": variables}).encode("utf-8")
+        payload = json.dumps({"query": _ANILIST_QUERY, "variables": variables}).encode("utf-8")
         request = urllib.request.Request(
             self.endpoint,
             data=payload,
@@ -306,35 +571,202 @@ class AnimeCatalogClient:
             method="POST",
         )
 
-        try:
-            with _SAFE_OPENER.open(request, timeout=self.timeout) as response:
-                raw_bytes = _read_bounded(response, MAX_JSON_BYTES)
-                raw_body = raw_bytes.decode("utf-8")
-        except urllib.error.HTTPError as exc:
-            if exc.code == 429:
-                raise CatalogError("Catalog service is temporarily rate-limited. Please wait a moment and retry.") from exc
-            raise CatalogError(f"Catalog service returned HTTP {exc.code}.") from exc
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            raise CatalogError(
-                "Could not reach the anime catalog. Check your internet connection and try again."
-            ) from exc
-
-        try:
-            parsed = json.loads(raw_body)
-        except json.JSONDecodeError as exc:
-            raise CatalogError("Received invalid data from the anime catalog.") from exc
+        with _SAFE_OPENER.open(request, timeout=self.timeout) as response:
+            raw_bytes = _read_bounded(response, MAX_JSON_BYTES)
+            parsed = json.loads(raw_bytes.decode("utf-8"))
 
         if parsed.get("errors"):
             first_msg = parsed["errors"][0].get("message", "Unknown API error")
-            raise CatalogError(f"Catalog query error: {first_msg}")
+            raise CatalogError(f"AniList query error: {first_msg}")
 
         page_data = (parsed.get("data") or {}).get("Page") or {}
         page_info = page_data.get("pageInfo") or {}
         media_list = page_data.get("media") or []
 
         items = [parse_anilist_media(entry, media_type=media_type) for entry in media_list]
-        has_next = bool(page_info.get("hasNextPage", False))
+        return items, bool(page_info.get("hasNextPage", False))
+
+    def _fetch_kitsu(
+        self,
+        *,
+        media_type: MediaType,
+        category: CatalogCategory,
+        search_query: str,
+        sort_by: CatalogSort,
+        page: int,
+        per_page: int,
+    ) -> tuple[list[CatalogItem], bool]:
+        resource = "manga" if media_type == MediaType.MANGA else "anime"
+        offset = (page - 1) * per_page
+        params: dict[str, str | int] = {
+            "filter[status]": "current" if category == CatalogCategory.AIRING else "finished",
+            "page[limit]": per_page,
+            "page[offset]": offset,
+            "include": "genres",
+        }
+        if search_query:
+            params["filter[text]"] = search_query
+        else:
+            params["sort"] = _KITSU_SORT_MAPPING.get(sort_by, "-userCount")
+
+        url = f"{KITSU_API_BASE}/{resource}?{urllib.parse.urlencode(params)}"
+        parsed = self._get_json(url, accept="application/vnd.api+json")
+        genres_by_id: dict[str, str] = {}
+        for inc in parsed.get("included") or []:
+            if inc.get("type") == "genres":
+                name = (inc.get("attributes") or {}).get("name")
+                if name:
+                    genres_by_id[str(inc["id"])] = str(name)
+
+        data_list = parsed.get("data") or []
+        items = [
+            parse_kitsu_media(entry, genres_by_id=genres_by_id, media_type=media_type)
+            for entry in data_list
+        ]
+        has_next = bool((parsed.get("links") or {}).get("next"))
         return items, has_next
+
+    def _fetch_shikimori(
+        self,
+        *,
+        media_type: MediaType,
+        category: CatalogCategory,
+        search_query: str,
+        sort_by: CatalogSort,
+        page: int,
+        per_page: int,
+    ) -> tuple[list[CatalogItem], bool]:
+        resource = "mangas" if media_type == MediaType.MANGA else "animes"
+        params: dict[str, str | int] = {
+            "status": "ongoing" if category == CatalogCategory.AIRING else "released",
+            "order": _SHIKIMORI_SORT_MAPPING.get(sort_by, "popularity"),
+            "page": page,
+            "limit": per_page,
+            "censored": "true",
+        }
+        if search_query:
+            params["search"] = search_query
+
+        url = f"{SHIKIMORI_API_BASE}/{resource}?{urllib.parse.urlencode(params)}"
+        data_list = self._get_json(url)
+        if not isinstance(data_list, list):
+            return [], False
+        items = [parse_shikimori_media(entry, media_type=media_type) for entry in data_list]
+        return items, len(items) >= per_page
+
+    def _fetch_jikan(
+        self,
+        *,
+        media_type: MediaType,
+        category: CatalogCategory,
+        search_query: str,
+        sort_by: CatalogSort,
+        page: int,
+        per_page: int,
+    ) -> tuple[list[CatalogItem], bool]:
+        resource = "manga" if media_type == MediaType.MANGA else "anime"
+        order_by, sort_dir = _JIKAN_SORT_MAPPING.get(sort_by, ("members", "desc"))
+        status_val = (
+            ("publishing" if media_type == MediaType.MANGA else "airing")
+            if category == CatalogCategory.AIRING
+            else "complete"
+        )
+        params: dict[str, str | int] = {
+            "status": status_val,
+            "order_by": order_by,
+            "sort": sort_dir,
+            "page": page,
+            "limit": per_page,
+            "sfw": "true",
+        }
+        if search_query:
+            params["q"] = search_query
+
+        url = f"{JIKAN_API_BASE}/{resource}?{urllib.parse.urlencode(params)}"
+        parsed = self._get_json(url, timeout=min(self.timeout, 4.5))
+        data_list = parsed.get("data") or []
+        items = [parse_jikan_media(entry, media_type=media_type) for entry in data_list]
+        has_next = bool((parsed.get("pagination") or {}).get("has_next_page", False))
+        return items, has_next
+
+    def fetch_anime(
+        self,
+        *,
+        media_type: MediaType = MediaType.ANIME,
+        category: CatalogCategory = CatalogCategory.AIRING,
+        search_query: str = "",
+        sort_by: CatalogSort = CatalogSort.TRENDING,
+        page: int = 1,
+        per_page: int = 16,
+    ) -> tuple[list[CatalogItem], bool]:
+        """Fetch and deduplicate anime/manga concurrently across all available sources.
+
+        Returns `(deduplicated_items, has_next_page)`.
+        """
+        clean_search = " ".join(search_query.strip().split())[:MAX_SEARCH_LENGTH]
+        bounded_page = max(1, min(page, 1000))
+        bounded_per_page = max(1, min(per_page, 25))
+
+        source_fetchers = [
+            ("AniList", self._fetch_anilist),
+            ("Kitsu", self._fetch_kitsu),
+            ("Shikimori", self._fetch_shikimori),
+            ("MAL", self._fetch_jikan),
+        ]
+
+        # When testing/injecting a custom single endpoint (not AniList), query only AniList fetcher.
+        if self.endpoint != ANILIST_GRAPHQL_URL:
+            source_fetchers = [("AniList", self._fetch_anilist)]
+
+        results_by_source: dict[str, tuple[list[CatalogItem], bool]] = {}
+        errors: list[Exception] = []
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(source_fetchers)) as pool:
+            future_map = {
+                pool.submit(
+                    fn,
+                    media_type=media_type,
+                    category=category,
+                    search_query=clean_search,
+                    sort_by=sort_by,
+                    page=bounded_page,
+                    per_page=bounded_per_page,
+                ): name
+                for name, fn in source_fetchers
+            }
+            for future in concurrent.futures.as_completed(future_map):
+                name = future_map[future]
+                try:
+                    results_by_source[name] = future.result()
+                except Exception as exc:
+                    errors.append(exc)
+
+        if not results_by_source:
+            for exc in errors:
+                if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
+                    raise CatalogError(
+                        "Catalog services are temporarily rate-limited. Please wait a moment and retry."
+                    ) from exc
+                if isinstance(exc, CatalogError):
+                    raise exc
+            raise CatalogError(
+                "Could not reach any anime/manga catalog source. Check your internet connection and try again."
+            )
+
+        ordered_items: list[CatalogItem] = []
+        active_sources: list[str] = []
+        any_next = False
+        for name, _fn in source_fetchers:
+            if name in results_by_source:
+                src_items, src_next = results_by_source[name]
+                if src_items:
+                    active_sources.append(name)
+                ordered_items.extend(src_items)
+                any_next = any_next or src_next
+
+        self.last_active_sources = active_sources
+        deduped = deduplicate_catalog_items(ordered_items)
+        return deduped, any_next
 
     def fetch_image(self, url: str) -> Optional[Image.Image]:
         """Download and decode a remote cover image into a PIL Image, or None on error."""
@@ -368,9 +800,11 @@ class AnimeCatalogClient:
         if not is_safe_https_url(cover_url):
             return ""
         covers_dir.mkdir(parents=True, exist_ok=True)
-        slug = _SAFE_FILENAME_RE.sub("_", title.lower()).strip("_")[:40] or "anime"
+        slug = _SAFE_FILENAME_RE.sub("_", title.lower()).strip("_")[:40] or "entry"
         target_path = (covers_dir / f"{int(external_id)}_{slug}.jpg").resolve()
         if not target_path.is_relative_to(covers_dir.resolve()):
+            return ""
+        if target_path.is_symlink():
             return ""
         if target_path.is_file():
             return str(target_path)

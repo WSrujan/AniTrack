@@ -19,7 +19,7 @@ from anitrack.catalog import (
 from anitrack.models import AnimeStatus, MediaType
 from anitrack.service import AnimeService
 from anitrack.ui.components.empty_state import EmptyState
-from anitrack.ui.theme import PALETTE, STATUS_COLORS, load_cover_ctk_image
+from anitrack.ui.theme import PALETTE, STATUS_COLORS, load_cover_ctk_image, refresh_scroll_region
 
 _REMOTE_THUMB_CACHE: dict[str, ctk.CTkImage] = {}
 
@@ -268,8 +268,9 @@ class DiscoverView(ctk.CTkFrame):
         self._on_library_changed = on_library_changed
 
         self._items: list[CatalogItem] = []
-        self._catalog_cards: dict[int, CatalogCard] = {}
+        self._catalog_cards: dict[tuple[MediaType, str], CatalogCard] = {}
         self._rendered_signature: Optional[tuple] = None
+        self._active_sources: list[str] = []
         self._current_page = 1
         self._has_next_page = False
         self._is_loading = False
@@ -393,7 +394,7 @@ class DiscoverView(ctk.CTkFrame):
         # Scrollable catalog area
         self._scroll_area = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
         self._scroll_area.grid(row=2, column=0, sticky="nsew", padx=18, pady=(0, 8))
-        self._scroll_area.bind("<Configure>", self._on_resize)
+        self._scroll_area.bind("<Configure>", self._on_resize, add=True)
 
         # Pagination bar
         pager = ctk.CTkFrame(self, fg_color="transparent")
@@ -466,7 +467,13 @@ class DiscoverView(ctk.CTkFrame):
             self.load_catalog()
 
     def _update_pager(self) -> None:
-        self._page_label.configure(text=f"Page {self._current_page}")
+        if self._items and self._active_sources:
+            src_text = ", ".join(self._active_sources)
+            self._page_label.configure(
+                text=f"Page {self._current_page}  •  {len(self._items)} unique titles ({src_text})"
+            )
+        else:
+            self._page_label.configure(text=f"Page {self._current_page}")
         self._prev_btn.configure(
             state="normal" if (self._current_page > 1 and not self._is_loading) else "disabled"
         )
@@ -497,9 +504,10 @@ class DiscoverView(ctk.CTkFrame):
                     search_query=query,
                     sort_by=sort_by,
                     page=page,
-                    per_page=16,
+                    per_page=12,
                 )
-                self.after(0, lambda: self._on_fetch_success(seq, items, has_next))
+                sources = list(self._client.last_active_sources)
+                self.after(0, lambda: self._on_fetch_success(seq, items, has_next, sources))
             except CatalogError as exc:
                 self.after(0, lambda: self._on_fetch_error(seq, str(exc)))
             except Exception as exc:  # pragma: no cover - defensive guard
@@ -507,15 +515,22 @@ class DiscoverView(ctk.CTkFrame):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_fetch_success(self, seq: int, items: list[CatalogItem], has_next: bool) -> None:
+    def _on_fetch_success(
+        self,
+        seq: int,
+        items: list[CatalogItem],
+        has_next: bool,
+        sources: list[str],
+    ) -> None:
         if seq != self._fetch_seq or not self.winfo_exists():
             return
         self._is_loading = False
         self._items = items
         self._has_next_page = has_next
+        self._active_sources = sources
         self._error_message = None
         self._update_pager()
-        self._render_content()
+        self._render_content(reset_scroll=True)
 
     def _on_fetch_error(self, seq: int, message: str) -> None:
         if seq != self._fetch_seq or not self.winfo_exists():
@@ -523,9 +538,10 @@ class DiscoverView(ctk.CTkFrame):
         self._is_loading = False
         self._items = []
         self._has_next_page = False
+        self._active_sources = []
         self._error_message = message
         self._update_pager()
-        self._render_content()
+        self._render_content(reset_scroll=True)
 
     def _on_resize(self, _event: object) -> None:
         if self._resize_after_id is not None:
@@ -607,7 +623,7 @@ class DiscoverView(ctk.CTkFrame):
         """Update existing CatalogCard status badges in place without rebuilding the grid."""
         status_index = self._library_status_index()
         for item in self._items:
-            card = self._catalog_cards.get(item.external_id)
+            card = self._catalog_cards.get(item.unique_key)
             if card is not None and card.winfo_exists():
                 existing = status_index.get((item.media_type, item.title.strip().lower()))
                 card.update_existing_status(existing[1] if existing is not None else None)
@@ -628,7 +644,7 @@ class DiscoverView(ctk.CTkFrame):
         except Exception:
             pass
 
-    def _render_content(self) -> None:
+    def _render_content(self, *, reset_scroll: bool = False) -> None:
         if self._is_loading or self._error_message or not self._items:
             self._rendered_signature = None
             self._catalog_cards.clear()
@@ -642,8 +658,8 @@ class DiscoverView(ctk.CTkFrame):
             if self._is_loading:
                 EmptyState(
                     self._scroll_area,
-                    title="Loading anime catalog...",
-                    message=f"Fetching {self._category_var.get().lower()} titles.",
+                    title="Loading anime & manga catalog...",
+                    message=f"Fetching {self._category_var.get().lower()} titles across sources.",
                 ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
             elif self._error_message:
                 EmptyState(
@@ -656,16 +672,17 @@ class DiscoverView(ctk.CTkFrame):
             else:
                 EmptyState(
                     self._scroll_area,
-                    title="No anime found",
-                    message="Try a different search term or switch between Currently Airing and Released Anime.",
+                    title="No titles found",
+                    message="Try a different search term or switch between Anime/Manga and Airing/Released.",
                     primary_text="Reset Search",
                     on_primary=self._reset_search,
                 ).grid(row=0, column=0, sticky="ew", padx=6, pady=12)
+            refresh_scroll_region(self._scroll_area, reset_top=True)
             return
 
         cols = self._compute_columns()
         self._current_cols = cols
-        signature = (cols, tuple(item.external_id for item in self._items))
+        signature = (cols, tuple(item.unique_key for item in self._items))
         if signature == self._rendered_signature and self._catalog_cards:
             self._refresh_card_statuses()
             return
@@ -695,7 +712,9 @@ class DiscoverView(ctk.CTkFrame):
                 on_quick_add=self._handle_quick_add,
             )
             card.grid(row=row, column=col, sticky="nsew", padx=6, pady=(0, 12))
-            self._catalog_cards[item.external_id] = card
+            self._catalog_cards[item.unique_key] = card
+
+        refresh_scroll_region(self._scroll_area, reset_top=reset_scroll)
 
     def _reset_search(self) -> None:
         self._search_var.set("")
