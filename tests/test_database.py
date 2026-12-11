@@ -25,6 +25,7 @@ class TestAnimeDatabase(unittest.TestCase):
         self.db.initialize()
 
     def tearDown(self) -> None:
+        self.db.close()
         self._tmp_dir.cleanup()
 
     def test_insert_and_get_anime_roundtrip(self) -> None:
@@ -175,6 +176,7 @@ class TestAnimeDatabase(unittest.TestCase):
         entries = migrated_db.list_anime()
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0].media_type, MediaType.ANIME)
+        migrated_db.close()
 
     def test_filtering_and_sorting_modes(self) -> None:
         self.db.insert_anime(

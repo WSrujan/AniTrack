@@ -302,10 +302,42 @@ class AnimeFormDialog(ctk.CTkToplevel):
         )
         self._favorite_check.grid(row=13, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 12))
 
+        # Rewatch/Reread count & Start/Finish dates (MAL-style tracking)
+        self._rewatch_label = self._add_label(container, "Rewatches", row=14, col=0)
+        self._add_label(container, "Start Date (YYYY-MM-DD)", row=14, col=1)
+
+        self._rewatch_entry = ctk.CTkEntry(
+            container,
+            placeholder_text="0",
+            height=36,
+            fg_color=PALETTE["bg_input"],
+            border_color=PALETTE["border"],
+        )
+        self._rewatch_entry.grid(row=15, column=0, sticky="ew", padx=(16, 8), pady=(0, 10))
+
+        self._start_date_entry = ctk.CTkEntry(
+            container,
+            placeholder_text="Optional (e.g., 2026-01-15)",
+            height=36,
+            fg_color=PALETTE["bg_input"],
+            border_color=PALETTE["border"],
+        )
+        self._start_date_entry.grid(row=15, column=1, sticky="ew", padx=(8, 16), pady=(0, 10))
+
+        self._add_label(container, "Finish Date (YYYY-MM-DD)", row=16, col=0, colspan=2)
+        self._finish_date_entry = ctk.CTkEntry(
+            container,
+            placeholder_text="Optional (e.g., 2026-04-02)",
+            height=36,
+            fg_color=PALETTE["bg_input"],
+            border_color=PALETTE["border"],
+        )
+        self._finish_date_entry.grid(row=17, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 10))
+
         # Cover image picker
-        self._add_label(container, "Cover Image Path (optional)", row=14, col=0, colspan=2)
+        self._add_label(container, "Cover Image Path (optional)", row=18, col=0, colspan=2)
         cover_row = ctk.CTkFrame(container, fg_color="transparent")
-        cover_row.grid(row=15, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 10))
+        cover_row.grid(row=19, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 10))
         cover_row.grid_columnconfigure(0, weight=1)
 
         self._cover_entry = ctk.CTkEntry(
@@ -344,7 +376,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
         ).grid(row=0, column=2)
 
         # Notes
-        self._add_label(container, "Personal Notes", row=16, col=0, colspan=2)
+        self._add_label(container, "Personal Notes", row=20, col=0, colspan=2)
         self._notes_box = ctk.CTkTextbox(
             container,
             height=96,
@@ -354,7 +386,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
             corner_radius=8,
             wrap="word",
         )
-        self._notes_box.grid(row=17, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 12))
+        self._notes_box.grid(row=21, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 12))
 
         # Action footer outside scrollable frame
         footer = ctk.CTkFrame(self, fg_color="transparent")
@@ -391,6 +423,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
             self._populate(anime)
         else:
             self._watched_entry.insert(0, "0")
+            self._rewatch_entry.insert(0, "0")
             self._toggle_ongoing()
         self._update_unit_labels()
 
@@ -422,6 +455,7 @@ class AnimeFormDialog(ctk.CTkToplevel):
         is_manga = self._media_type_var.get() == MediaType.MANGA.value
         self._watched_label.configure(text="Read Chapters" if is_manga else "Watched Episodes")
         self._total_label.configure(text="Total Chapters" if is_manga else "Total Episodes")
+        self._rewatch_label.configure(text="Times Reread" if is_manga else "Times Rewatched")
         self._ongoing_check.configure(
             text="Ongoing manga (unknown total chapters)"
             if is_manga
@@ -441,6 +475,11 @@ class AnimeFormDialog(ctk.CTkToplevel):
         self._watched_entry.insert(0, str(anime.watched_episodes))
         if anime.total_episodes is not None:
             self._total_entry.insert(0, str(anime.total_episodes))
+        self._rewatch_entry.insert(0, str(anime.rewatch_count))
+        if anime.start_date:
+            self._start_date_entry.insert(0, anime.start_date)
+        if anime.finish_date:
+            self._finish_date_entry.insert(0, anime.finish_date)
         if anime.cover_image:
             self._cover_entry.insert(0, anime.cover_image)
         if anime.notes:
@@ -488,6 +527,9 @@ class AnimeFormDialog(ctk.CTkToplevel):
             "cover_image": self._cover_entry.get(),
             "notes": self._notes_box.get("1.0", "end").strip(),
             "is_favorite": self._favorite_var.get(),
+            "rewatch_count": self._rewatch_entry.get().strip() or "0",
+            "start_date": self._start_date_entry.get().strip(),
+            "finish_date": self._finish_date_entry.get().strip(),
         }
 
         try:
@@ -510,8 +552,9 @@ class LibraryDetailDialog(ctk.CTkToplevel):
         master: ctk.CTkBaseClass,
         *,
         anime: Anime,
-        on_increment: Callable[[int, int], None],
-        on_toggle_favorite: Callable[[int], None],
+        on_increment: Callable[[int, int], Optional[Anime]],
+        on_toggle_favorite: Callable[[int], Optional[Anime]],
+        on_rewatch: Optional[Callable[[int, int], Optional[Anime]]] = None,
         on_edit: Callable[[Anime], None],
         on_delete: Callable[[Anime], None],
     ) -> None:
@@ -519,6 +562,7 @@ class LibraryDetailDialog(ctk.CTkToplevel):
         self._anime = anime
         self._on_increment = on_increment
         self._on_toggle_favorite = on_toggle_favorite
+        self._on_rewatch = on_rewatch
 
         self.title(anime.title)
         self.minsize(560, 520)
@@ -603,13 +647,19 @@ class LibraryDetailDialog(ctk.CTkToplevel):
             meta_lines.append(f"Release Year: {anime.release_year}")
         rating_txt = f"★ {anime.personal_rating:.1f} / 10" if anime.personal_rating is not None else "Unrated"
         meta_lines.append(f"Personal Rating: {rating_txt}")
+        rewatch_label = "Times Reread" if is_manga else "Times Rewatched"
+        meta_lines.append(f"{rewatch_label}: {anime.rewatch_count}")
+        if anime.start_date or anime.finish_date:
+            s_txt = anime.start_date or "—"
+            f_txt = anime.finish_date or "—"
+            meta_lines.append(f"Dates: {s_txt} → {f_txt}")
         meta_lines.append(f"Favorite: {'Yes ♥' if anime.is_favorite else 'No'}")
         if anime.genres_list:
             meta_lines.append(f"Genres: {', '.join(anime.genres_list)}")
         else:
             meta_lines.append("Genres: None tagged")
 
-        ctk.CTkLabel(
+        self._meta_detail_lbl = ctk.CTkLabel(
             body,
             text="\n".join(meta_lines),
             font=ctk.CTkFont(size=13),
@@ -617,7 +667,8 @@ class LibraryDetailDialog(ctk.CTkToplevel):
             justify="left",
             anchor="w",
             wraplength=380,
-        ).grid(row=2, column=1, sticky="ew", padx=(0, 16), pady=(0, 10))
+        )
+        self._meta_detail_lbl.grid(row=2, column=1, sticky="ew", padx=(0, 16), pady=(0, 10))
 
         # Progress bar + quick step buttons
         prog_box = ctk.CTkFrame(
@@ -686,6 +737,21 @@ class LibraryDetailDialog(ctk.CTkToplevel):
                 command=lambda: self._fav_live(aid),
             )
             self._fav_detail_btn.pack(side="left", padx=(4, 0))
+
+            if self._on_rewatch is not None:
+                rw_text = "+1 Reread" if is_manga else "+1 Rewatch"
+                ctk.CTkButton(
+                    step_row,
+                    text=rw_text,
+                    width=88,
+                    height=28,
+                    corner_radius=8,
+                    fg_color=PALETTE["accent_soft"],
+                    hover_color=PALETTE["nav_hover"],
+                    text_color=PALETTE["accent_text"],
+                    font=ctk.CTkFont(size=12, weight="bold"),
+                    command=lambda: self._rewatch_live(aid),
+                ).pack(side="left", padx=(6, 0))
 
         # Personal Notes section
         ctk.CTkLabel(
@@ -780,6 +846,19 @@ class LibraryDetailDialog(ctk.CTkToplevel):
                 text="♥ Unfavorite" if updated.is_favorite else "♡ Favorite",
                 text_color=PALETTE["favorite_on"] if updated.is_favorite else PALETTE["text_secondary"],
             )
+        is_manga = updated.media_type == MediaType.MANGA
+        meta_lines: list[str] = []
+        if updated.release_year is not None:
+            meta_lines.append(f"Release Year: {updated.release_year}")
+        rating_txt = f"★ {updated.personal_rating:.1f} / 10" if updated.personal_rating is not None else "Unrated"
+        meta_lines.append(f"Personal Rating: {rating_txt}")
+        rewatch_label = "Times Reread" if is_manga else "Times Rewatched"
+        meta_lines.append(f"{rewatch_label}: {updated.rewatch_count}")
+        if updated.start_date or updated.finish_date:
+            meta_lines.append(f"Dates: {updated.start_date or '—'} → {updated.finish_date or '—'}")
+        meta_lines.append(f"Favorite: {'Yes ♥' if updated.is_favorite else 'No'}")
+        meta_lines.append(f"Genres: {', '.join(updated.genres_list) if updated.genres_list else 'None tagged'}")
+        self._meta_detail_lbl.configure(text="\n".join(meta_lines))
 
     def _step_live(self, anime_id: int, delta: int) -> None:
         updated = self._on_increment(anime_id, delta)
@@ -788,6 +867,11 @@ class LibraryDetailDialog(ctk.CTkToplevel):
     def _fav_live(self, anime_id: int) -> None:
         updated = self._on_toggle_favorite(anime_id)
         self._sync_live_widgets(updated)
+
+    def _rewatch_live(self, anime_id: int) -> None:
+        if self._on_rewatch is not None:
+            updated = self._on_rewatch(anime_id, 1)
+            self._sync_live_widgets(updated)
 
     def _chain_action(self, action: Callable[[], None]) -> None:
         self.destroy()
@@ -883,6 +967,8 @@ class CatalogDetailDialog(ctk.CTkToplevel):
             ).pack(side="left")
 
         details_lines: list[str] = []
+        if item.rank is not None:
+            details_lines.append(f"Rank: #{item.rank}")
         if item.format_type:
             details_lines.append(f"Format: {item.format_type}")
         if item.season:

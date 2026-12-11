@@ -13,22 +13,24 @@ A modern, offline-first Windows desktop application for personal **anime and man
 
 ### Library (Anime & Manga)
 - **Full CRUD Management**: Add, edit, and delete anime or manga entries with confirmation dialogs before removal.
-- **Rich Metadata**: Store media type (`Anime` / `Manga`), title, genres, release year, total & completed episodes/chapters, status, personal rating (`0.0–10.0`), local cover image, favorite flag, and personal notes.
+- **MAL-Style Metadata**: Store media type (`Anime` / `Manga`), title, genres, release year, total & completed episodes/chapters, status, personal rating (`0.0–10.0`), rewatch/reread counter, start & finish dates, local cover image, favorite flag, and personal notes.
+- **Cards & Compact List Modes**: Toggle between visual cover cards and dense single-line MAL-style rows, with batched loading for large libraries.
+- **MAL XML & JSON Import/Export**: Safely import or back up your Anime & Manga lists in standard MyAnimeList `.xml` or portable `.json` formats.
 - **Smart Progress Tracking**:
   - Increase (`+1`) or decrease (`−1`) episodes or chapters directly from cards.
-  - Automatically marks entries as **Completed** when all known episodes/chapters are finished.
+  - Automatically marks entries as **Completed** (and populates finish date) when all known episodes/chapters are finished.
   - Supports **ongoing** anime & manga with unknown totals (`? eps` / `? ch`).
 - **Search, Filter & Sort**: Filter by media type (`All Types`, `Anime`, `Manga`), status, genre, or favorites; search by title, genre, or notes; sort by recently updated, title, rating, progress %, or release year.
-- **Graceful Cover Handling**: Automatically generates clean offline placeholder artwork if a cover image is missing or unreadable.
 
 ### Statistics
-- **Progress & Ratings**: Episodes watched, chapters read, and average personal rating across rated titles.
+- **Progress, Rewatches & Ratings**: Episodes watched, chapters read, total rewatches/rereads, and mean personal rating across rated titles.
+- **Score Distribution (10 → 1)**: Visual bar chart showing your personal rating spread.
 - **Status Breakdown**: Visual progress bars and percentages for every watching status.
 - **Favorite Genres**: Top genres ranked by library representation.
 
 ### Discover & Recommendations (Multi-Source)
-- **Multi-Source Catalog**: Aggregates **AniList**, **Kitsu**, **Shikimori**, and **Jikan (MyAnimeList)** concurrently with automatic cross-source deduplication and metadata merging (no API key required).
-- **Airing / Publishing & Released**: Switch between **Anime** and **Manga**, filter by **Airing / Publishing** or **Released**, search by title, and sort by Trending, Most Popular, Highest Rated, or Newest.
+- **Multi-Source Catalog**: Aggregates **AniList**, **Kitsu**, **Shikimori**, and **Jikan (MyAnimeList)** concurrently with 5-minute TTL caching and automatic cross-source deduplication (no API key required).
+- **MAL Browse Modes**: Switch between **Anime** and **Manga** and browse **Airing / Publishing**, **Released**, **Top Ranked** (`#1`, `#2`, ...), and **Seasonal** (`Winter/Spring/Summer/Fall + Year`) charts with genre filtering and sorting.
 - **Personalized Recommendations ("For You")**: Recommends Anime and Manga based on your favorite titles and top genres while excluding entries already in your library.
 - **Detailed Info Modals & One-Click Add**: Click any cover, title, or **Info / Details** button for full synopses, format, season, studio/author, ratings, and notes; add anime straight to **Watching / Watched / Next to Watch** or manga to **Reading / Read / Next to Read**.
 
@@ -102,9 +104,10 @@ AniTrack/
 │       ├── __init__.py            # Package metadata and version
 │       ├── main.py                # Service initialization and app launcher
 │       ├── models.py              # Dataclasses, enums, and input validation
-│       ├── database.py            # SQLite schema and parameterized CRUD queries
-│       ├── service.py             # Business logic, progress rules, and statistics
-│       ├── catalog.py             # AniList public GraphQL client (airing & released)
+│       ├── database.py            # Pooled SQLite WAL schema, bulk insert, and parameterized queries
+│       ├── service.py             # Business logic, progress/rewatch rules, and statistics
+│       ├── mal_io.py              # XXE-safe MyAnimeList XML & JSON import/export
+│       ├── catalog.py             # Multi-source GraphQL/REST catalog client with TTL cache
 │       └── ui/
 │           ├── app.py             # Main CTk window, sidebar navigation, theme switch
 │           ├── theme.py           # Dark/Light purple palettes & safe cover loader
@@ -120,8 +123,9 @@ AniTrack/
 │               ├── recommendations_view.py # Personalized Anime & Manga recommendations
 │               └── statistics_view.py      # Watch stats, status bars, and top genres
 ├── tests/
-│   ├── test_catalog.py            # Catalog parser and API error-handling tests
+│   ├── test_catalog.py            # Catalog parser, TTL cache, and API error-handling tests
 │   ├── test_database.py           # Database CRUD, filtering, sorting, SQL safety tests
+│   ├── test_mal_io.py             # MyAnimeList XML/JSON import/export & XXE safety tests
 │   └── test_service.py            # Progress tracking, validation, and analytics tests
 ├── .gitignore
 ├── LICENSE                        # MIT License

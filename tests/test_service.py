@@ -26,6 +26,7 @@ class TestAnimeService(unittest.TestCase):
         self.service = AnimeService(self.db)
 
     def tearDown(self) -> None:
+        self.db.close()
         self._tmp_dir.cleanup()
 
     def test_input_validation_errors(self) -> None:
@@ -242,6 +243,38 @@ class TestAnimeService(unittest.TestCase):
         self.assertEqual(top_genres[0], "Fantasy")
         self.assertIn((MediaType.ANIME, "frieren"), exclude_keys)
         self.assertIn((MediaType.MANGA, "berserk"), exclude_keys)
+
+    def test_rewatch_dates_and_score_distribution(self) -> None:
+        entry = self.service.add_anime(
+            title="Mob Psycho 100",
+            total_episodes=12,
+            watched_episodes=0,
+            status=AnimeStatus.PLANNED,
+            personal_rating=9.4,
+        )
+        assert entry.id is not None
+        started = self.service.change_episode_progress(entry.id, 1)
+        self.assertTrue(started.start_date)
+        self.assertEqual(started.finish_date, "")
+
+        completed = self.service.change_episode_progress(entry.id, 11)
+        self.assertEqual(completed.status, AnimeStatus.COMPLETED)
+        self.assertTrue(completed.finish_date)
+
+        rewatched = self.service.increment_rewatch(entry.id, 2)
+        self.assertEqual(rewatched.rewatch_count, 2)
+
+        stats = self.service.get_statistics_summary()
+        self.assertEqual(stats.total_rewatches, 2)
+        dist = dict(stats.score_distribution)
+        self.assertEqual(dist[9], 1)
+
+        with self.assertRaises(ValidationError):
+            self.service.add_anime(
+                title="Invalid Dates",
+                start_date="2026-05-10",
+                finish_date="2026-05-01",
+            )
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,32 +37,57 @@ class AnimeDatabase:
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._local = threading.local()
+        self._connections: list[sqlite3.Connection] = []
+        self._lock = threading.Lock()
 
     @staticmethod
     def _escape_like(value: str) -> str:
         """Escape SQL LIKE wildcards so user text matches literally."""
         return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        """Yield a configured SQLite connection that commits or rolls back safely."""
-        conn = sqlite3.connect(self.db_path, timeout=10.0)
-        conn.row_factory = sqlite3.Row
-        try:
+    def _get_connection(self) -> sqlite3.Connection:
+        """Return a thread-local pooled SQLite connection tuned for desktop performance."""
+        conn: Optional[sqlite3.Connection] = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.db_path, timeout=10.0)
+            conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON;")
             conn.execute("PRAGMA secure_delete = ON;")
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
+            conn.execute("PRAGMA cache_size = -16000;")
+            conn.execute("PRAGMA temp_store = MEMORY;")
+            self._local.conn = conn
+            with self._lock:
+                self._connections.append(conn)
+        return conn
+
+    def close(self) -> None:
+        """Close all pooled SQLite connections cleanly."""
+        with self._lock:
+            for conn in self._connections:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+            self._connections.clear()
+            self._local = threading.local()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Yield a pooled SQLite connection inside a commit/rollback transaction."""
+        conn = self._get_connection()
+        try:
             yield conn
             conn.commit()
         except Exception:
             conn.rollback()
             raise
-        finally:
-            conn.close()
 
     def initialize(self) -> None:
-        """Create required database tables and indexes if they do not exist."""
+        """Create required database tables, migrations, and indexes if missing."""
         with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode = WAL;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS anime (
@@ -79,12 +105,15 @@ class AnimeDatabase:
                     cover_image TEXT NOT NULL DEFAULT '',
                     notes TEXT NOT NULL DEFAULT '',
                     is_favorite INTEGER NOT NULL DEFAULT 0,
+                    rewatch_count INTEGER NOT NULL DEFAULT 0,
+                    start_date TEXT NOT NULL DEFAULT '',
+                    finish_date TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
                 """
             )
-            # Migrate existing databases created prior to media_type support.
+            # Migrate existing databases created prior to newer columns.
             columns = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(anime);").fetchall()
@@ -96,6 +125,18 @@ class AnimeDatabase:
                     ADD COLUMN media_type TEXT NOT NULL DEFAULT 'Anime'
                         CHECK (media_type IN ('Anime', 'Manga'));
                     """
+                )
+            if "rewatch_count" not in columns:
+                conn.execute(
+                    "ALTER TABLE anime ADD COLUMN rewatch_count INTEGER NOT NULL DEFAULT 0;"
+                )
+            if "start_date" not in columns:
+                conn.execute(
+                    "ALTER TABLE anime ADD COLUMN start_date TEXT NOT NULL DEFAULT '';"
+                )
+            if "finish_date" not in columns:
+                conn.execute(
+                    "ALTER TABLE anime ADD COLUMN finish_date TEXT NOT NULL DEFAULT '';"
                 )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_anime_status ON anime(status);"
@@ -110,7 +151,8 @@ class AnimeDatabase:
     @staticmethod
     def _row_to_anime(row: sqlite3.Row) -> Anime:
         """Convert a SQLite row mapping into an Anime dataclass."""
-        raw_media = row["media_type"] if "media_type" in row.keys() else MediaType.ANIME.value
+        keys = row.keys()
+        raw_media = row["media_type"] if "media_type" in keys else MediaType.ANIME.value
         return Anime(
             id=row["id"],
             title=row["title"],
@@ -124,6 +166,9 @@ class AnimeDatabase:
             cover_image=row["cover_image"],
             notes=row["notes"],
             is_favorite=bool(row["is_favorite"]),
+            rewatch_count=int(row["rewatch_count"]) if "rewatch_count" in keys else 0,
+            start_date=str(row["start_date"]) if "start_date" in keys else "",
+            finish_date=str(row["finish_date"]) if "finish_date" in keys else "",
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -140,9 +185,9 @@ class AnimeDatabase:
                 INSERT INTO anime (
                     title, media_type, genre, release_year, total_episodes, watched_episodes,
                     status, personal_rating, cover_image, notes, is_favorite,
-                    created_at, updated_at
+                    rewatch_count, start_date, finish_date, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     anime.title,
@@ -156,6 +201,9 @@ class AnimeDatabase:
                     anime.cover_image,
                     anime.notes,
                     int(anime.is_favorite),
+                    anime.rewatch_count,
+                    anime.start_date,
+                    anime.finish_date,
                     created_at,
                     updated_at,
                 ),
@@ -166,6 +214,52 @@ class AnimeDatabase:
         if created is None:  # pragma: no cover - defensive guard
             raise RuntimeError("Failed to load newly inserted anime record.")
         return created
+
+    def insert_many(self, entries: list[Anime]) -> int:
+        """Bulk-insert multiple anime/manga entries inside a single SQLite transaction."""
+        if not entries:
+            return 0
+        now = utc_now_iso()
+        rows = [
+            (
+                entry.title,
+                entry.media_type.value,
+                entry.genre,
+                entry.release_year,
+                entry.total_episodes,
+                entry.watched_episodes,
+                entry.status.value,
+                entry.personal_rating,
+                entry.cover_image,
+                entry.notes,
+                int(entry.is_favorite),
+                entry.rewatch_count,
+                entry.start_date,
+                entry.finish_date,
+                entry.created_at or now,
+                entry.updated_at or now,
+            )
+            for entry in entries
+        ]
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO anime (
+                    title, media_type, genre, release_year, total_episodes, watched_episodes,
+                    status, personal_rating, cover_image, notes, is_favorite,
+                    rewatch_count, start_date, finish_date, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def list_raw_genres(self) -> list[str]:
+        """Fetch only non-empty genre strings for fast dropdown population."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT genre FROM anime WHERE genre != '';").fetchall()
+        return [str(row["genre"]) for row in rows]
 
     def get_anime(self, anime_id: int) -> Optional[Anime]:
         """Fetch a single anime record by ID, or None if not found."""
@@ -241,6 +335,9 @@ class AnimeDatabase:
                     cover_image = ?,
                     notes = ?,
                     is_favorite = ?,
+                    rewatch_count = ?,
+                    start_date = ?,
+                    finish_date = ?,
                     updated_at = ?
                 WHERE id = ?;
                 """,
@@ -256,6 +353,9 @@ class AnimeDatabase:
                     anime.cover_image,
                     anime.notes,
                     int(anime.is_favorite),
+                    anime.rewatch_count,
+                    anime.start_date,
+                    anime.finish_date,
                     updated_at,
                     anime.id,
                 ),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from enum import Enum
 from typing import Optional
 
@@ -68,6 +69,9 @@ class Anime:
     cover_image: str = ""
     notes: str = ""
     is_favorite: bool = False
+    rewatch_count: int = 0
+    start_date: str = ""
+    finish_date: str = ""
     id: Optional[int] = None
     created_at: str = ""
     updated_at: str = ""
@@ -139,12 +143,14 @@ class StatisticsSummary:
     manga_count: int
     total_episodes_watched: int
     total_chapters_read: int
+    total_rewatches: int
     average_rating: Optional[float]
     rated_count: int
     favorites_count: int
     ongoing_count: int
     favorite_genres: list[tuple[str, int]]
     status_breakdown: list[tuple[AnimeStatus, int, float]]
+    score_distribution: list[tuple[int, int]]
 
 
 MIN_YEAR = 1917
@@ -215,6 +221,22 @@ def parse_optional_float(raw_value: str | float | int | None, field_name: str) -
         raise ValidationError(f"{field_name} must be a valid number.") from exc
 
 
+def parse_optional_date(raw_value: Optional[str], field_name: str) -> str:
+    """Validate an optional ISO date string (YYYY-MM-DD)."""
+    if not raw_value:
+        return ""
+    cleaned = sanitize_text(raw_value).strip()
+    if not cleaned:
+        return ""
+    try:
+        parsed = date.fromisoformat(cleaned)
+    except ValueError as exc:
+        raise ValidationError(f"{field_name} must use YYYY-MM-DD format (e.g., 2026-04-15).") from exc
+    if not (MIN_YEAR <= parsed.year <= MAX_YEAR):
+        raise ValidationError(f"{field_name} year must be between {MIN_YEAR} and {MAX_YEAR}.")
+    return parsed.isoformat()
+
+
 def validate_anime_data(
     *,
     title: str,
@@ -228,6 +250,9 @@ def validate_anime_data(
     cover_image: str = "",
     notes: str = "",
     is_favorite: bool = False,
+    rewatch_count: str | int = 0,
+    start_date: str = "",
+    finish_date: str = "",
 ) -> Anime:
     """Validate and normalize raw user input into a clean Anime/Manga instance."""
     if isinstance(media_type, MediaType):
@@ -291,6 +316,17 @@ def validate_anime_data(
     if len(clean_cover) > MAX_COVER_PATH_LENGTH:
         raise ValidationError(f"Cover image path cannot exceed {MAX_COVER_PATH_LENGTH} characters.")
 
+    parsed_rewatches = parse_optional_int(rewatch_count, "Rewatch/Reread count")
+    if parsed_rewatches is None:
+        parsed_rewatches = 0
+    if not (0 <= parsed_rewatches <= 999):
+        raise ValidationError("Rewatch/Reread count must be between 0 and 999.")
+
+    clean_start = parse_optional_date(start_date, "Start date")
+    clean_finish = parse_optional_date(finish_date, "Finish date")
+    if clean_start and clean_finish and clean_finish < clean_start:
+        raise ValidationError("Finish date cannot be earlier than start date.")
+
     return Anime(
         title=clean_title,
         media_type=parsed_media_type,
@@ -303,4 +339,7 @@ def validate_anime_data(
         cover_image=clean_cover,
         notes=clean_notes,
         is_favorite=bool(is_favorite),
+        rewatch_count=parsed_rewatches,
+        start_date=clean_start,
+        finish_date=clean_finish,
     )

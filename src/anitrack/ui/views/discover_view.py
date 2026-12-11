@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import threading
+from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -10,7 +10,9 @@ import customtkinter as ctk
 from PIL import Image
 
 from anitrack.catalog import (
+    CATALOG_GENRES,
     AnimeCatalogClient,
+    AnimeSeason,
     CatalogCategory,
     CatalogError,
     CatalogItem,
@@ -22,9 +24,11 @@ from anitrack.service import AnimeService
 from anitrack.ui.components.dialogs import CatalogDetailDialog
 from anitrack.ui.components.empty_state import EmptyState
 from anitrack.ui.theme import (
+    COVER_DOWNLOAD_POOL,
     PALETTE,
     STATUS_COLORS,
     SmoothScrollableFrame,
+    get_font,
     load_cover_ctk_image,
     refresh_scroll_region,
 )
@@ -74,7 +78,7 @@ class CatalogCard(ctk.CTkFrame):
             self._cover_label.bind("<Button-1>", lambda _e: self._open_details())
 
         if item.cover_url and item.cover_url not in _REMOTE_THUMB_CACHE:
-            threading.Thread(target=self._load_remote_cover, daemon=True).start()
+            COVER_DOWNLOAD_POOL.submit(self._load_remote_cover)
 
         # Title row
         title_row = ctk.CTkFrame(self, fg_color="transparent")
@@ -85,7 +89,7 @@ class CatalogCard(ctk.CTkFrame):
         self._title_label = ctk.CTkLabel(
             title_row,
             text=display_title,
-            font=ctk.CTkFont(size=15, weight="bold"),
+            font=get_font(15, "bold"),
             text_color=PALETTE["text_primary"],
             anchor="w",
             wraplength=200,
@@ -100,6 +104,18 @@ class CatalogCard(ctk.CTkFrame):
         meta_row = ctk.CTkFrame(self, fg_color="transparent")
         meta_row.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=(2, 4))
 
+        if item.rank is not None:
+            ctk.CTkLabel(
+                meta_row,
+                text=f"#{item.rank}",
+                fg_color=("#FEF3C7", "#451A03"),
+                text_color=("#B45309", "#FBBF24"),
+                corner_radius=6,
+                padx=6,
+                pady=2,
+                font=get_font(10, "bold"),
+            ).pack(side="left", padx=(0, 5))
+
         is_manga = item.media_type == MediaType.MANGA
         ctk.CTkLabel(
             meta_row,
@@ -109,7 +125,7 @@ class CatalogCard(ctk.CTkFrame):
             corner_radius=6,
             padx=6,
             pady=2,
-            font=ctk.CTkFont(size=10, weight="bold"),
+            font=get_font(10, "bold"),
         ).pack(side="left", padx=(0, 5))
 
         is_airing = item.release_status in ("Currently Airing", "Publishing")
@@ -403,7 +419,48 @@ class DiscoverView(ctk.CTkFrame):
             text_color=PALETTE["text_primary"],
             height=34,
         )
-        self._category_seg.pack(side="left")
+        self._category_seg.pack(side="left", padx=(0, 8))
+
+        # Seasonal controls (shown when Category == Seasonal)
+        current_year = date.today().year
+        current_month = date.today().month
+        default_season = (
+            AnimeSeason.WINTER
+            if current_month <= 3
+            else (
+                AnimeSeason.SPRING
+                if current_month <= 6
+                else (AnimeSeason.SUMMER if current_month <= 9 else AnimeSeason.FALL)
+            )
+        )
+        self._season_var = ctk.StringVar(value=default_season.value)
+        self._season_menu = ctk.CTkOptionMenu(
+            top_controls,
+            values=AnimeSeason.values(),
+            variable=self._season_var,
+            command=self._on_filter_changed,
+            height=34,
+            width=102,
+            fg_color=PALETTE["bg_input"],
+            button_color=PALETTE["accent"],
+            button_hover_color=PALETTE["accent_hover"],
+            text_color=PALETTE["text_primary"],
+        )
+
+        years = [str(y) for y in range(current_year + 1, 1989, -1)]
+        self._season_year_var = ctk.StringVar(value=str(current_year))
+        self._season_year_menu = ctk.CTkOptionMenu(
+            top_controls,
+            values=years,
+            variable=self._season_year_var,
+            command=self._on_filter_changed,
+            height=34,
+            width=84,
+            fg_color=PALETTE["bg_input"],
+            button_color=PALETTE["accent"],
+            button_hover_color=PALETTE["accent_hover"],
+            text_color=PALETTE["text_primary"],
+        )
 
         search_row = ctk.CTkFrame(toolbar, fg_color="transparent")
         search_row.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12))
@@ -421,6 +478,21 @@ class DiscoverView(ctk.CTkFrame):
         self._search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         self._search_entry.bind("<Return>", lambda _event: self._start_new_query())
 
+        self._genre_var = ctk.StringVar(value="All Genres")
+        self._genre_menu = ctk.CTkOptionMenu(
+            search_row,
+            values=list(CATALOG_GENRES),
+            variable=self._genre_var,
+            command=self._on_filter_changed,
+            height=36,
+            width=130,
+            fg_color=PALETTE["bg_input"],
+            button_color=PALETTE["accent"],
+            button_hover_color=PALETTE["accent_hover"],
+            text_color=PALETTE["text_primary"],
+        )
+        self._genre_menu.grid(row=0, column=1, padx=(0, 8))
+
         self._sort_var = ctk.StringVar(value=CatalogSort.TRENDING.value)
         self._sort_menu = ctk.CTkOptionMenu(
             search_row,
@@ -428,13 +500,13 @@ class DiscoverView(ctk.CTkFrame):
             variable=self._sort_var,
             command=self._on_filter_changed,
             height=36,
-            width=140,
+            width=136,
             fg_color=PALETTE["bg_input"],
             button_color=PALETTE["accent"],
             button_hover_color=PALETTE["accent_hover"],
             text_color=PALETTE["text_primary"],
         )
-        self._sort_menu.grid(row=0, column=1, padx=(0, 8))
+        self._sort_menu.grid(row=0, column=2, padx=(0, 8))
 
         ctk.CTkButton(
             search_row,
@@ -443,10 +515,11 @@ class DiscoverView(ctk.CTkFrame):
             fg_color=PALETTE["accent"],
             hover_color=PALETTE["accent_hover"],
             height=36,
-            width=84,
+            width=82,
             corner_radius=10,
-            font=ctk.CTkFont(size=12, weight="bold"),
-        ).grid(row=0, column=2)
+            font=get_font(12, "bold"),
+        ).grid(row=0, column=3)
+        self._sync_seasonal_controls()
 
         # Scrollable catalog area
         self._scroll_area = SmoothScrollableFrame(self, fg_color="transparent", corner_radius=0)
@@ -506,7 +579,20 @@ class DiscoverView(ctk.CTkFrame):
         if not self._is_loading and self._items:
             self._render_content()
 
+    def _sync_seasonal_controls(self) -> None:
+        is_seasonal = (
+            self._category_var.get() == CatalogCategory.SEASONAL.value
+            and self._media_type_var.get() == MediaType.ANIME.value
+        )
+        if is_seasonal:
+            self._season_menu.pack(side="left", padx=(0, 6))
+            self._season_year_menu.pack(side="left")
+        else:
+            self._season_menu.pack_forget()
+            self._season_year_menu.pack_forget()
+
     def _on_filter_changed(self, _value: str) -> None:
+        self._sync_seasonal_controls()
         self._start_new_query()
 
     def _start_new_query(self) -> None:
@@ -550,6 +636,9 @@ class DiscoverView(ctk.CTkFrame):
         media_type = MediaType(self._media_type_var.get())
         category = CatalogCategory(self._category_var.get())
         sort_by = CatalogSort(self._sort_var.get())
+        genre = self._genre_var.get()
+        season = AnimeSeason(self._season_var.get()) if category == CatalogCategory.SEASONAL else None
+        season_year = int(self._season_year_var.get()) if category == CatalogCategory.SEASONAL else None
         query = self._search_var.get()
         page = self._current_page
 
@@ -562,6 +651,9 @@ class DiscoverView(ctk.CTkFrame):
                     sort_by=sort_by,
                     page=page,
                     per_page=12,
+                    genre=genre,
+                    season=season,
+                    season_year=season_year,
                 )
                 sources = list(self._client.last_active_sources)
                 self.after(0, lambda: self._on_fetch_success(seq, items, has_next, sources))
@@ -570,7 +662,7 @@ class DiscoverView(ctk.CTkFrame):
             except Exception as exc:  # pragma: no cover - defensive guard
                 self.after(0, lambda: self._on_fetch_error(seq, f"Unexpected error: {exc}"))
 
-        threading.Thread(target=worker, daemon=True).start()
+        COVER_DOWNLOAD_POOL.submit(worker)
 
     def _on_fetch_success(
         self,
@@ -683,11 +775,7 @@ class DiscoverView(ctk.CTkFrame):
             # Download cover image in the background so the UI feels instantaneous.
             if created.id is not None and item.cover_url:
                 created_id = created.id
-                threading.Thread(
-                    target=self._download_and_attach_cover,
-                    args=(created_id, item),
-                    daemon=True,
-                ).start()
+                COVER_DOWNLOAD_POOL.submit(self._download_and_attach_cover, created_id, item)
 
         self._on_library_changed()
         self._refresh_card_statuses()

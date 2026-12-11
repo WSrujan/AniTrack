@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
 
@@ -49,6 +50,18 @@ STATUS_COLORS: dict[AnimeStatus, tuple[str, str]] = {
 }
 
 _COVER_CACHE: dict[tuple[str, str, tuple[int, int]], ctk.CTkImage] = {}
+_FONT_CACHE: dict[tuple[int, str], ctk.CTkFont] = {}
+COVER_DOWNLOAD_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="anitrack-cover")
+
+
+def get_font(size: int, weight: str = "normal") -> ctk.CTkFont:
+    """Return a cached CTkFont instance to reduce font allocations across cards."""
+    key = (size, weight)
+    font = _FONT_CACHE.get(key)
+    if font is None:
+        font = ctk.CTkFont(size=size, weight=weight)
+        _FONT_CACHE[key] = font
+    return font
 
 
 def _create_placeholder_image(title: str, size: tuple[int, int]) -> Image.Image:

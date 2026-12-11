@@ -23,6 +23,7 @@ class StatisticsView(SmoothScrollableFrame):
         self._last_resize_width = 0
         self._resize_after_id: str | None = None
         self._status_widgets: dict[AnimeStatus, tuple[ctk.CTkLabel, ctk.CTkProgressBar]] = {}
+        self._score_widgets: dict[int, tuple[ctk.CTkLabel, ctk.CTkProgressBar]] = {}
         self._rendered_genres_sig: Optional[tuple] = None
 
         self.grid_columnconfigure(0, weight=1)
@@ -115,7 +116,18 @@ class StatisticsView(SmoothScrollableFrame):
         self._genres_panel.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
         self._genres_panel.grid_columnconfigure(0, weight=1)
 
+        self._score_panel = ctk.CTkFrame(
+            self,
+            fg_color=PALETTE["bg_card"],
+            border_color=PALETTE["border"],
+            border_width=1,
+            corner_radius=14,
+        )
+        self._score_panel.grid(row=3, column=0, sticky="ew", padx=24, pady=(0, 24))
+        self._score_panel.grid_columnconfigure(0, weight=1)
+
         self._init_status_panel()
+        self._init_score_panel()
         self.bind("<Configure>", self._on_resize, add=True)
         self.refresh()
 
@@ -176,6 +188,53 @@ class StatisticsView(SmoothScrollableFrame):
 
         ctk.CTkFrame(self._status_panel, height=8, fg_color="transparent").grid(row=10, column=0)
 
+    def _init_score_panel(self) -> None:
+        """Create fixed 10->1 score distribution rows once for flicker-free updates."""
+        ctk.CTkLabel(
+            self._score_panel,
+            text="Score Distribution (10 → 1)",
+            font=ctk.CTkFont(size=16, weight="bold"),
+            text_color=PALETTE["text_primary"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 12))
+
+        for idx, score in enumerate(range(10, 0, -1), start=1):
+            row = ctk.CTkFrame(self._score_panel, fg_color="transparent")
+            row.grid(row=idx, column=0, sticky="ew", padx=18, pady=(0, 8))
+            row.grid_columnconfigure(1, weight=1)
+
+            ctk.CTkLabel(
+                row,
+                text=f"★ {score:>2}",
+                width=42,
+                font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=PALETTE["text_primary"],
+                anchor="w",
+            ).grid(row=0, column=0, padx=(0, 10))
+
+            bar = ctk.CTkProgressBar(
+                row,
+                height=8,
+                corner_radius=4,
+                fg_color=PALETTE["progress_track"],
+                progress_color=("#D97706", "#F59E0B") if score >= 8 else PALETTE["accent"],
+            )
+            bar.grid(row=0, column=1, sticky="ew")
+            bar.set(0.0)
+
+            count_lbl = ctk.CTkLabel(
+                row,
+                text="0",
+                width=56,
+                font=ctk.CTkFont(size=12),
+                text_color=PALETTE["text_secondary"],
+                anchor="e",
+            )
+            count_lbl.grid(row=0, column=2, padx=(10, 0))
+            self._score_widgets[score] = (count_lbl, bar)
+
+        ctk.CTkFrame(self._score_panel, height=8, fg_color="transparent").grid(row=12, column=0)
+
     def _on_resize(self, event: object) -> None:
         width = getattr(event, "width", 0)
         if width <= 0 or width == self._last_resize_width:
@@ -222,13 +281,21 @@ class StatisticsView(SmoothScrollableFrame):
 
         self._library_size_card.update_data(
             value=str(stats.total_anime),
-            subtitle=f"{stats.anime_count} anime • {stats.manga_count} manga • {stats.ongoing_count} ongoing",
+            subtitle=f"{stats.anime_count} anime • {stats.manga_count} manga • {stats.total_rewatches} rewatches",
         )
         self._favorites_card.update_data(value=str(stats.favorites_count))
 
         self._render_status_panel(stats.status_breakdown)
         self._render_genres_panel(stats.favorite_genres)
+        self._render_score_distribution(stats.score_distribution)
         refresh_scroll_region(self)
+
+    def _render_score_distribution(self, distribution: list[tuple[int, int]]) -> None:
+        max_count = max((count for _s, count in distribution), default=0) or 1
+        for score, count in distribution:
+            lbl, bar = self._score_widgets[score]
+            lbl.configure(text=f"{count} title" if count == 1 else f"{count} titles")
+            bar.set(count / max_count)
 
     def _render_status_panel(self, breakdown: list) -> None:
         for status, count, pct in breakdown:

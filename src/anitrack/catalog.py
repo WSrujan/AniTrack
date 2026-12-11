@@ -12,6 +12,7 @@ import ipaddress
 import json
 import re
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,11 +49,46 @@ class CatalogCategory(str, Enum):
 
     AIRING = "Airing / Publishing"
     RELEASED = "Released"
+    TOP_RANKED = "Top Ranked"
+    SEASONAL = "Seasonal"
 
     @classmethod
     def values(cls) -> list[str]:
         """Return display names of catalog categories."""
         return [item.value for item in cls]
+
+
+class AnimeSeason(str, Enum):
+    """AniList / MAL anime seasons."""
+
+    WINTER = "Winter"
+    SPRING = "Spring"
+    SUMMER = "Summer"
+    FALL = "Fall"
+
+    @classmethod
+    def values(cls) -> list[str]:
+        """Return display names of seasons."""
+        return [item.value for item in cls]
+
+
+CATALOG_GENRES: tuple[str, ...] = (
+    "All Genres",
+    "Action",
+    "Adventure",
+    "Comedy",
+    "Drama",
+    "Fantasy",
+    "Horror",
+    "Mystery",
+    "Psychological",
+    "Romance",
+    "Sci-Fi",
+    "Slice of Life",
+    "Sports",
+    "Supernatural",
+    "Thriller",
+)
 
 
 class CatalogSort(str, Enum):
@@ -97,9 +133,11 @@ _JIKAN_SORT_MAPPING: dict[CatalogSort, tuple[str, str]] = {
     CatalogSort.NEWEST: ("start_date", "desc"),
 }
 
-_ANILIST_STATUS_MAPPING: dict[CatalogCategory, str] = {
+_ANILIST_STATUS_MAPPING: dict[CatalogCategory, Optional[str]] = {
     CatalogCategory.AIRING: "RELEASING",
     CatalogCategory.RELEASED: "FINISHED",
+    CatalogCategory.TOP_RANKED: None,
+    CatalogCategory.SEASONAL: None,
 }
 
 _ANILIST_QUERY = """
@@ -111,6 +149,8 @@ query DiscoverMedia(
   $sort: [MediaSort],
   $search: String,
   $genres: [String],
+  $season: MediaSeason,
+  $seasonYear: Int,
   $idMalIn: [Int]
 ) {
   Page(page: $page, perPage: $perPage) {
@@ -125,6 +165,8 @@ query DiscoverMedia(
       sort: $sort,
       search: $search,
       genre_in: $genres,
+      season: $season,
+      seasonYear: $seasonYear,
       idMal_in: $idMalIn
     ) {
       id
@@ -336,6 +378,7 @@ class CatalogItem:
     recommendation_reason: str = ""
     mal_id: Optional[int] = None
     aliases: tuple[str, ...] = ()
+    rank: Optional[int] = None
 
     @property
     def unique_key(self) -> tuple[MediaType, str]:
@@ -769,7 +812,10 @@ def deduplicate_catalog_items(items: list[CatalogItem]) -> list[CatalogItem]:
 
 
 class AnimeCatalogClient:
-    """Aggregates currently airing/publishing and released anime & manga across multiple sources."""
+    """Aggregates anime & manga across multiple sources with TTL caching and deduplication."""
+
+    CACHE_TTL_SECONDS = 300.0
+    MAX_CACHE_ENTRIES = 40
 
     def __init__(self, endpoint: str = ANILIST_GRAPHQL_URL, timeout: float = 10.0) -> None:
         if not is_safe_https_url(endpoint):
@@ -777,6 +823,7 @@ class AnimeCatalogClient:
         self.endpoint = endpoint
         self.timeout = timeout
         self.last_active_sources: list[str] = []
+        self._response_cache: dict[tuple[Any, ...], tuple[float, list[CatalogItem], bool, list[str]]] = {}
 
     def _get_json(self, url: str, *, accept: str = "application/json", timeout: Optional[float] = None) -> Any:
         if not is_safe_https_url(url):
@@ -799,8 +846,12 @@ class AnimeCatalogClient:
         sort_by: CatalogSort,
         page: int,
         per_page: int,
+        genre: str = "",
+        season: Optional[AnimeSeason] = None,
+        season_year: Optional[int] = None,
     ) -> tuple[list[CatalogItem], bool]:
-        sort_list = list(_ANILIST_SORT_MAPPING.get(sort_by, ["POPULARITY_DESC"]))
+        effective_sort = CatalogSort.TOP_RATED if category == CatalogCategory.TOP_RANKED else sort_by
+        sort_list = list(_ANILIST_SORT_MAPPING.get(effective_sort, ["POPULARITY_DESC"]))
         if search_query and "SEARCH_MATCH" not in sort_list:
             sort_list = ["SEARCH_MATCH", *sort_list]
 
@@ -808,11 +859,20 @@ class AnimeCatalogClient:
             "page": page,
             "perPage": per_page,
             "mediaType": "MANGA" if media_type == MediaType.MANGA else "ANIME",
-            "status": _ANILIST_STATUS_MAPPING[category],
             "sort": sort_list,
         }
+        status_val = _ANILIST_STATUS_MAPPING.get(category)
+        if status_val is not None:
+            variables["status"] = status_val
         if search_query:
             variables["search"] = search_query
+        if genre and genre != "All Genres":
+            variables["genres"] = [genre]
+        if category == CatalogCategory.SEASONAL and media_type == MediaType.ANIME:
+            if season is not None:
+                variables["season"] = season.value.upper()
+            if season_year is not None:
+                variables["seasonYear"] = season_year
 
         payload = json.dumps({"query": _ANILIST_QUERY, "variables": variables}).encode("utf-8")
         request = urllib.request.Request(
@@ -850,19 +910,34 @@ class AnimeCatalogClient:
         sort_by: CatalogSort,
         page: int,
         per_page: int,
+        genre: str = "",
+        season: Optional[AnimeSeason] = None,
+        season_year: Optional[int] = None,
     ) -> tuple[list[CatalogItem], bool]:
         resource = "manga" if media_type == MediaType.MANGA else "anime"
         offset = (page - 1) * per_page
+        effective_sort = CatalogSort.TOP_RATED if category == CatalogCategory.TOP_RANKED else sort_by
         params: dict[str, str | int] = {
-            "filter[status]": "current" if category == CatalogCategory.AIRING else "finished",
             "page[limit]": per_page,
             "page[offset]": offset,
             "include": "genres",
         }
+        if category == CatalogCategory.AIRING:
+            params["filter[status]"] = "current"
+        elif category == CatalogCategory.RELEASED:
+            params["filter[status]"] = "finished"
+        elif category == CatalogCategory.SEASONAL:
+            if season is not None:
+                params["filter[season]"] = season.value.lower()
+            if season_year is not None:
+                params["filter[seasonYear]"] = season_year
+
+        if genre and genre != "All Genres":
+            params["filter[genres]"] = genre.lower()
         if search_query:
             params["filter[text]"] = search_query
         else:
-            params["sort"] = _KITSU_SORT_MAPPING.get(sort_by, "-userCount")
+            params["sort"] = _KITSU_SORT_MAPPING.get(effective_sort, "-userCount")
 
         url = f"{KITSU_API_BASE}/{resource}?{urllib.parse.urlencode(params)}"
         parsed = self._get_json(url, accept="application/vnd.api+json")
@@ -890,14 +965,25 @@ class AnimeCatalogClient:
         sort_by: CatalogSort,
         page: int,
         per_page: int,
+        genre: str = "",
+        season: Optional[AnimeSeason] = None,
+        season_year: Optional[int] = None,
     ) -> tuple[list[CatalogItem], bool]:
+        if genre and genre != "All Genres":
+            return [], False
+        if category == CatalogCategory.SEASONAL:
+            return [], False
         is_manga = media_type == MediaType.MANGA
+        effective_sort = CatalogSort.TOP_RATED if category == CatalogCategory.TOP_RANKED else sort_by
         variables: dict[str, Any] = {
             "page": page,
             "limit": per_page,
-            "status": "ongoing" if category == CatalogCategory.AIRING else "released",
-            "order": _SHIKIMORI_SORT_MAPPING.get(sort_by, "popularity"),
+            "order": _SHIKIMORI_SORT_MAPPING.get(effective_sort, "popularity"),
         }
+        if category == CatalogCategory.AIRING:
+            variables["status"] = "ongoing"
+        elif category == CatalogCategory.RELEASED:
+            variables["status"] = "released"
         if search_query:
             variables["search"] = search_query
 
@@ -974,26 +1060,36 @@ class AnimeCatalogClient:
         sort_by: CatalogSort,
         page: int,
         per_page: int,
+        genre: str = "",
+        season: Optional[AnimeSeason] = None,
+        season_year: Optional[int] = None,
     ) -> tuple[list[CatalogItem], bool]:
+        if genre and genre != "All Genres":
+            return [], False
         resource = "manga" if media_type == MediaType.MANGA else "anime"
-        order_by, sort_dir = _JIKAN_SORT_MAPPING.get(sort_by, ("members", "desc"))
-        status_val = (
-            ("publishing" if media_type == MediaType.MANGA else "airing")
-            if category == CatalogCategory.AIRING
-            else "complete"
-        )
+        effective_sort = CatalogSort.TOP_RATED if category == CatalogCategory.TOP_RANKED else sort_by
+        order_by, sort_dir = _JIKAN_SORT_MAPPING.get(effective_sort, ("members", "desc"))
         params: dict[str, str | int] = {
-            "status": status_val,
             "order_by": order_by,
             "sort": sort_dir,
             "page": page,
             "limit": per_page,
             "sfw": "true",
         }
-        if search_query:
-            params["q"] = search_query
+        if category == CatalogCategory.AIRING:
+            params["status"] = "publishing" if media_type == MediaType.MANGA else "airing"
+        elif category == CatalogCategory.RELEASED:
+            params["status"] = "complete"
 
-        url = f"{JIKAN_API_BASE}/{resource}?{urllib.parse.urlencode(params)}"
+        if category == CatalogCategory.SEASONAL and media_type == MediaType.ANIME and season and season_year:
+            url = (
+                f"{JIKAN_API_BASE}/seasons/{int(season_year)}/{season.value.lower()}"
+                f"?{urllib.parse.urlencode({'page': page, 'limit': per_page, 'sfw': 'true'})}"
+            )
+        else:
+            if search_query:
+                params["q"] = search_query
+            url = f"{JIKAN_API_BASE}/{resource}?{urllib.parse.urlencode(params)}"
         parsed = self._get_json(url, timeout=min(self.timeout, 4.5))
         data_list = parsed.get("data") or []
         items = [parse_jikan_media(entry, media_type=media_type) for entry in data_list]
@@ -1009,14 +1105,35 @@ class AnimeCatalogClient:
         sort_by: CatalogSort = CatalogSort.TRENDING,
         page: int = 1,
         per_page: int = 16,
+        genre: str = "",
+        season: Optional[AnimeSeason] = None,
+        season_year: Optional[int] = None,
     ) -> tuple[list[CatalogItem], bool]:
         """Fetch and deduplicate anime/manga concurrently across all available sources.
 
         Returns `(deduplicated_items, has_next_page)`.
         """
         clean_search = " ".join(search_query.strip().split())[:MAX_SEARCH_LENGTH]
+        clean_genre = genre.strip() if genre and genre != "All Genres" else ""
         bounded_page = max(1, min(page, 1000))
         bounded_per_page = max(1, min(per_page, 25))
+
+        cache_key = (
+            media_type,
+            category,
+            clean_search.lower(),
+            sort_by,
+            bounded_page,
+            bounded_per_page,
+            clean_genre.lower(),
+            season,
+            season_year,
+        )
+        now = time.monotonic()
+        cached = self._response_cache.get(cache_key)
+        if cached is not None and (now - cached[0]) <= self.CACHE_TTL_SECONDS:
+            self.last_active_sources = list(cached[3])
+            return list(cached[1]), cached[2]
 
         source_fetchers = [
             ("AniList", self._fetch_anilist),
@@ -1042,6 +1159,9 @@ class AnimeCatalogClient:
                     sort_by=sort_by,
                     page=bounded_page,
                     per_page=bounded_per_page,
+                    genre=clean_genre,
+                    season=season,
+                    season_year=season_year,
                 ): name
                 for name, fn in source_fetchers
             }
@@ -1078,6 +1198,15 @@ class AnimeCatalogClient:
         self.last_active_sources = active_sources
         deduped = deduplicate_catalog_items(ordered_items)
         deduped = self._enrich_missing_metadata(deduped)
+        if category == CatalogCategory.TOP_RANKED:
+            deduped.sort(key=lambda item: (-(item.community_score or 0.0), item.title.lower()))
+            start_rank = (bounded_page - 1) * len(deduped) + 1
+            deduped = [replace(item, rank=start_rank + idx) for idx, item in enumerate(deduped)]
+
+        if len(self._response_cache) >= self.MAX_CACHE_ENTRIES:
+            oldest_key = next(iter(self._response_cache))
+            self._response_cache.pop(oldest_key, None)
+        self._response_cache[cache_key] = (now, list(deduped), any_next, list(active_sources))
         return deduped, any_next
 
     def _fetch_anilist_recommendations_for_seed(

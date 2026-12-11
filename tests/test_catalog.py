@@ -415,6 +415,48 @@ class TestCatalogClient(unittest.TestCase):
         self.assertEqual(recs[0].title, "Violet Evergarden")
         self.assertIn("AniList", sources)
 
+    def test_ttl_cache_and_top_ranked_numbering(self) -> None:
+        client = AnimeCatalogClient()
+        item_low = CatalogItem(
+            external_id=10,
+            title="Lower Rated",
+            genres=["Action"],
+            release_year=2024,
+            total_episodes=12,
+            release_status="Released",
+            community_score=7.5,
+            cover_url="",
+            synopsis="Low",
+            mal_id=10,
+        )
+        item_high = CatalogItem(
+            external_id=20,
+            title="Higher Rated",
+            genres=["Drama"],
+            release_year=2025,
+            total_episodes=24,
+            release_status="Released",
+            community_score=9.3,
+            cover_url="",
+            synopsis="High",
+            mal_id=20,
+        )
+
+        with (
+            patch.object(client, "_fetch_anilist", return_value=([item_low, item_high], True)) as ani_mock,
+            patch.object(client, "_fetch_kitsu", return_value=([], False)),
+            patch.object(client, "_fetch_shikimori", return_value=([], False)),
+            patch.object(client, "_fetch_jikan", return_value=([], False)),
+        ):
+            first, has_next = client.fetch_anime(category=CatalogCategory.TOP_RANKED, page=1)
+            second, _ = client.fetch_anime(category=CatalogCategory.TOP_RANKED, page=1)
+
+        self.assertTrue(has_next)
+        self.assertEqual(ani_mock.call_count, 1)  # Second call served from TTL cache
+        self.assertEqual([i.title for i in first], ["Higher Rated", "Lower Rated"])
+        self.assertEqual([i.rank for i in first], [1, 2])
+        self.assertEqual(first, second)
+
 
 if __name__ == "__main__":
     unittest.main()

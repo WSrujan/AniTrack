@@ -10,11 +10,207 @@ from anitrack.models import Anime, AnimeStatus, MediaType, SortOption
 from anitrack.service import AnimeService
 from anitrack.ui.components.anime_card import AnimeCard
 from anitrack.ui.components.empty_state import EmptyState
-from anitrack.ui.theme import PALETTE, SmoothScrollableFrame, refresh_scroll_region
+from anitrack.ui.theme import PALETTE, STATUS_COLORS, SmoothScrollableFrame, get_font, refresh_scroll_region
+
+
+class CompactLibraryRow(ctk.CTkFrame):
+    """Single-line MAL-style table row for fast scanning of large libraries."""
+
+    def __init__(
+        self,
+        master: ctk.CTkBaseClass,
+        *,
+        anime: Anime,
+        on_increment: Callable[[int, int], None],
+        on_edit: Callable[[Anime], None],
+        on_delete: Callable[[Anime], None],
+        on_details: Optional[Callable[[Anime], None]] = None,
+    ) -> None:
+        super().__init__(
+            master,
+            fg_color=PALETTE["bg_card"],
+            border_color=PALETTE["border"],
+            border_width=1,
+            corner_radius=10,
+        )
+        self._anime = anime
+        self._on_increment = on_increment
+        self._on_edit = on_edit
+        self._on_delete = on_delete
+        self._on_details = on_details
+        self._last_snapshot: Optional[tuple[object, ...]] = None
+
+        self.grid_columnconfigure(1, weight=1)
+
+        self._type_badge = ctk.CTkLabel(
+            self,
+            text="Anime",
+            width=50,
+            corner_radius=6,
+            padx=5,
+            pady=2,
+            font=get_font(10, "bold"),
+        )
+        self._type_badge.grid(row=0, column=0, padx=(10, 8), pady=8)
+
+        self._title_label = ctk.CTkLabel(
+            self,
+            text="",
+            font=get_font(13, "bold"),
+            text_color=PALETTE["text_primary"],
+            anchor="w",
+            cursor="hand2" if on_details else "",
+        )
+        self._title_label.grid(row=0, column=1, sticky="ew", padx=(0, 8), pady=8)
+        if on_details is not None:
+            self._title_label.bind("<Button-1>", lambda _e: on_details(self._anime))
+
+        self._status_badge = ctk.CTkLabel(
+            self,
+            text="",
+            width=82,
+            text_color="#FFFFFF",
+            corner_radius=6,
+            padx=6,
+            pady=2,
+            font=get_font(11, "bold"),
+        )
+        self._status_badge.grid(row=0, column=2, padx=4, pady=8)
+
+        self._rating_label = ctk.CTkLabel(
+            self,
+            text="",
+            width=52,
+            font=get_font(12),
+            text_color=PALETTE["text_secondary"],
+            anchor="e",
+        )
+        self._rating_label.grid(row=0, column=3, padx=4, pady=8)
+
+        self._ep_label = ctk.CTkLabel(
+            self,
+            text="",
+            width=96,
+            font=get_font(12, "bold"),
+            text_color=PALETTE["text_primary"],
+            anchor="e",
+        )
+        self._ep_label.grid(row=0, column=4, padx=(4, 6), pady=8)
+
+        self._dec_btn = ctk.CTkButton(
+            self,
+            text="−1",
+            width=28,
+            height=26,
+            corner_radius=6,
+            fg_color=PALETTE["bg_card_alt"],
+            hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_primary"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            font=get_font(11, "bold"),
+            command=lambda: self._step(-1),
+        )
+        self._dec_btn.grid(row=0, column=5, padx=2, pady=8)
+
+        self._inc_btn = ctk.CTkButton(
+            self,
+            text="+1",
+            width=28,
+            height=26,
+            corner_radius=6,
+            fg_color=PALETTE["accent"],
+            hover_color=PALETTE["accent_hover"],
+            font=get_font(11, "bold"),
+            command=lambda: self._step(1),
+        )
+        self._inc_btn.grid(row=0, column=6, padx=2, pady=8)
+
+        ctk.CTkButton(
+            self,
+            text="Edit",
+            width=42,
+            height=26,
+            corner_radius=6,
+            fg_color=PALETTE["bg_card_alt"],
+            hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_primary"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            font=get_font(11),
+            command=lambda: self._on_edit(self._anime),
+        ).grid(row=0, column=7, padx=(4, 2), pady=8)
+
+        ctk.CTkButton(
+            self,
+            text="Del",
+            width=36,
+            height=26,
+            corner_radius=6,
+            fg_color="transparent",
+            hover_color=PALETTE["danger_soft"],
+            text_color=PALETTE["danger"],
+            border_width=1,
+            border_color=PALETTE["danger"],
+            font=get_font(11),
+            command=lambda: self._on_delete(self._anime),
+        ).grid(row=0, column=8, padx=(2, 10), pady=8)
+
+        self.update_anime(anime)
+
+    def _step(self, delta: int) -> None:
+        if self._anime.id is not None:
+            self._on_increment(self._anime.id, delta)
+
+    def update_anime(self, anime: Anime) -> None:
+        self._anime = anime
+        snap = (
+            anime.title,
+            anime.media_type,
+            anime.status,
+            anime.personal_rating,
+            anime.watched_episodes,
+            anime.total_episodes,
+            anime.is_favorite,
+        )
+        if snap == self._last_snapshot:
+            return
+        self._last_snapshot = snap
+
+        if anime.media_type == MediaType.MANGA:
+            self._type_badge.configure(
+                text="Manga",
+                fg_color=("#CCFBF1", "#134E4A"),
+                text_color=("#0F766E", "#5EEAD4"),
+            )
+        else:
+            self._type_badge.configure(
+                text="Anime",
+                fg_color=PALETTE["accent_soft"],
+                text_color=PALETTE["accent_text"],
+            )
+
+        fav_prefix = "♥ " if anime.is_favorite else ""
+        title_txt = anime.title if len(anime.title) <= 48 else anime.title[:45].rstrip() + "..."
+        self._title_label.configure(text=f"{fav_prefix}{title_txt}")
+        self._status_badge.configure(text=anime.status.value, fg_color=STATUS_COLORS[anime.status])
+        self._rating_label.configure(
+            text=f"★ {anime.personal_rating:.1f}" if anime.personal_rating is not None else "—"
+        )
+        self._ep_label.configure(text=anime.episodes_display)
+
+        can_dec = anime.id is not None and anime.watched_episodes > 0
+        can_inc = anime.id is not None and (
+            anime.total_episodes is None or anime.watched_episodes < anime.total_episodes
+        )
+        self._dec_btn.configure(state="normal" if can_dec else "disabled")
+        self._inc_btn.configure(state="normal" if can_inc else "disabled")
 
 
 class LibraryView(ctk.CTkFrame):
-    """Filterable, sortable anime library grid view."""
+    """Filterable, sortable anime & manga library with Grid/Compact modes and MAL Import/Export."""
+
+    BATCH_SIZE = 30
 
     def __init__(
         self,
@@ -28,6 +224,8 @@ class LibraryView(ctk.CTkFrame):
         on_increment_episode: Callable[[int, int], None],
         on_toggle_favorite: Callable[[int], None],
         on_open_discover: Callable[[], None],
+        on_import_library: Optional[Callable[[], None]] = None,
+        on_export_library: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(master, fg_color="transparent", corner_radius=0)
         self._service = service
@@ -38,10 +236,15 @@ class LibraryView(ctk.CTkFrame):
         self._on_increment_episode = on_increment_episode
         self._on_toggle_favorite = on_toggle_favorite
         self._on_open_discover = on_open_discover
+        self._on_import_library = on_import_library
+        self._on_export_library = on_export_library
 
         self._entries: list[Anime] = []
-        self._cards_by_id: dict[int, AnimeCard] = {}
-        self._card_positions: dict[int, tuple[int, int, int]] = {}
+        self._visible_limit = self.BATCH_SIZE
+        self._cards_by_id: dict[int, AnimeCard | CompactLibraryRow] = {}
+        self._card_positions: dict[int, tuple[object, ...]] = {}
+        self._rendered_compact_mode = False
+        self._load_more_btn: Optional[ctk.CTkButton] = None
         self._empty_state: Optional[EmptyState] = None
         self._empty_mode: Optional[str] = None
         self._last_genre_values: list[str] = ["All Genres"]
@@ -81,17 +284,51 @@ class LibraryView(ctk.CTkFrame):
         )
         self._count_badge.pack(side="left", padx=(12, 0))
 
+        header_actions = ctk.CTkFrame(header, fg_color="transparent")
+        header_actions.grid(row=0, column=1, sticky="e")
+
+        if self._on_import_library is not None:
+            ctk.CTkButton(
+                header_actions,
+                text="Import MAL/JSON",
+                command=self._on_import_library,
+                fg_color=PALETTE["bg_card"],
+                hover_color=PALETTE["nav_hover"],
+                text_color=PALETTE["text_primary"],
+                border_width=1,
+                border_color=PALETTE["border"],
+                height=36,
+                corner_radius=10,
+                font=get_font(12, "bold"),
+            ).pack(side="left", padx=(0, 6))
+
+        if self._on_export_library is not None:
+            ctk.CTkButton(
+                header_actions,
+                text="Export",
+                command=self._on_export_library,
+                fg_color=PALETTE["bg_card"],
+                hover_color=PALETTE["nav_hover"],
+                text_color=PALETTE["text_primary"],
+                border_width=1,
+                border_color=PALETTE["border"],
+                height=36,
+                width=74,
+                corner_radius=10,
+                font=get_font(12, "bold"),
+            ).pack(side="left", padx=(0, 8))
+
         ctk.CTkButton(
-            header,
+            header_actions,
             text="+ Add Entry",
             command=self._on_add_anime,
             fg_color=PALETTE["accent"],
             hover_color=PALETTE["accent_hover"],
-            height=38,
-            width=128,
+            height=36,
+            width=118,
             corner_radius=10,
-            font=ctk.CTkFont(size=13, weight="bold"),
-        ).grid(row=0, column=1, sticky="e")
+            font=get_font(13, "bold"),
+        ).pack(side="left")
 
         # Search & filter toolbar
         toolbar = ctk.CTkFrame(
@@ -121,6 +358,21 @@ class LibraryView(ctk.CTkFrame):
         self._search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 12))
         self._search_entry.bind("<KeyRelease>", self._on_search_key)
 
+        self._view_mode_var = ctk.StringVar(value="Cards")
+        self._view_mode_seg = ctk.CTkSegmentedButton(
+            search_row,
+            values=["Cards", "Compact"],
+            variable=self._view_mode_var,
+            command=lambda _val: self.refresh(),
+            selected_color=PALETTE["accent"],
+            selected_hover_color=PALETTE["accent_hover"],
+            unselected_color=PALETTE["bg_input"],
+            unselected_hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_primary"],
+            height=32,
+        )
+        self._view_mode_seg.grid(row=0, column=1, padx=(0, 12))
+
         self._favorites_var = ctk.BooleanVar(value=False)
         self._favorites_switch = ctk.CTkSwitch(
             search_row,
@@ -130,9 +382,9 @@ class LibraryView(ctk.CTkFrame):
             progress_color=PALETTE["favorite_on"],
             button_color=PALETTE["text_primary"],
             text_color=PALETTE["text_secondary"],
-            font=ctk.CTkFont(size=12, weight="bold"),
+            font=get_font(12, "bold"),
         )
-        self._favorites_switch.grid(row=0, column=1, sticky="e")
+        self._favorites_switch.grid(row=0, column=2, sticky="e")
 
         self._type_var = ctk.StringVar(value="All Types")
         self._type_menu = ctk.CTkOptionMenu(
@@ -287,9 +539,27 @@ class LibraryView(ctk.CTkFrame):
         self._count_badge.configure(text=f"{count} title" if count == 1 else f"{count} titles")
         self._render_cards(self._compute_columns())
 
+    def _show_more(self) -> None:
+        self._visible_limit += self.BATCH_SIZE
+        self._render_cards(self._compute_columns())
+
     def _render_cards(self, cols: int) -> None:
-        cols_changed = cols != self._current_cols
-        self._current_cols = cols
+        is_compact = self._view_mode_var.get() == "Compact"
+        effective_cols = 1 if is_compact else cols
+        cols_changed = effective_cols != self._current_cols
+        mode_changed = is_compact != self._rendered_compact_mode
+        self._current_cols = effective_cols
+
+        if mode_changed:
+            for card in self._cards_by_id.values():
+                card.destroy()
+            self._cards_by_id.clear()
+            self._card_positions.clear()
+            self._rendered_compact_mode = is_compact
+
+        if self._load_more_btn is not None:
+            self._load_more_btn.destroy()
+            self._load_more_btn = None
 
         if not self._entries:
             for card in self._cards_by_id.values():
@@ -310,7 +580,7 @@ class LibraryView(ctk.CTkFrame):
                     self._empty_state = EmptyState(
                         self._scroll_area,
                         title="No anime or manga in your library yet",
-                        message="Add your first entry manually or browse airing, publishing, and released titles in Discover.",
+                        message="Add your first entry manually, import from MyAnimeList XML, or browse Discover.",
                         primary_text="+ Add Entry",
                         on_primary=self._on_add_anime,
                         secondary_text="Browse Airing & Released",
@@ -333,41 +603,74 @@ class LibraryView(ctk.CTkFrame):
             self._empty_state = None
             self._empty_mode = None
 
-        if cols_changed or not self._cards_by_id:
+        if cols_changed or mode_changed or not self._cards_by_id:
             for col in range(3):
                 self._scroll_area.grid_columnconfigure(col, weight=0, uniform="")
-            for col in range(cols):
-                self._scroll_area.grid_columnconfigure(col, weight=1, uniform="library_cards")
+            if is_compact:
+                self._scroll_area.grid_columnconfigure(0, weight=1)
+            else:
+                for col in range(effective_cols):
+                    self._scroll_area.grid_columnconfigure(col, weight=1, uniform="library_cards")
 
-        desired_ids = {entry.id for entry in self._entries if entry.id is not None}
+        visible_entries = self._entries[: self._visible_limit]
+        desired_ids = {entry.id for entry in visible_entries if entry.id is not None}
         for stale_id in [aid for aid in self._cards_by_id if aid not in desired_ids]:
             self._cards_by_id.pop(stale_id).destroy()
             self._card_positions.pop(stale_id, None)
 
-        for idx, anime in enumerate(self._entries):
+        for idx, anime in enumerate(visible_entries):
             if anime.id is None:
                 continue
-            row = idx // cols
-            col = idx % cols
-            pos_key = (cols, row, col)
+            row = idx if is_compact else (idx // effective_cols)
+            col = 0 if is_compact else (idx % effective_cols)
+            pos_key = (is_compact, effective_cols, row, col)
 
             card = self._cards_by_id.get(anime.id)
             if card is None:
-                card = AnimeCard(
-                    self._scroll_area,
-                    anime=anime,
-                    on_increment=self._on_increment_episode,
-                    on_toggle_favorite=self._on_toggle_favorite,
-                    on_edit=self._on_edit_anime,
-                    on_delete=self._on_delete_anime,
-                    on_details=self._on_details,
-                )
+                if is_compact:
+                    card = CompactLibraryRow(
+                        self._scroll_area,
+                        anime=anime,
+                        on_increment=self._on_increment_episode,
+                        on_edit=self._on_edit_anime,
+                        on_delete=self._on_delete_anime,
+                        on_details=self._on_details,
+                    )
+                else:
+                    card = AnimeCard(
+                        self._scroll_area,
+                        anime=anime,
+                        on_increment=self._on_increment_episode,
+                        on_toggle_favorite=self._on_toggle_favorite,
+                        on_edit=self._on_edit_anime,
+                        on_delete=self._on_delete_anime,
+                        on_details=self._on_details,
+                    )
                 self._cards_by_id[anime.id] = card
             else:
                 card.update_anime(anime)
 
             if self._card_positions.get(anime.id) != pos_key:
-                card.grid(row=row, column=col, sticky="ew", padx=6, pady=(0, 12))
+                pady = (0, 6) if is_compact else (0, 12)
+                card.grid(row=row, column=col, sticky="ew", padx=6, pady=pady)
                 self._card_positions[anime.id] = pos_key
+
+        remaining = len(self._entries) - len(visible_entries)
+        if remaining > 0:
+            next_row = len(visible_entries) if is_compact else ((len(visible_entries) - 1) // effective_cols + 1)
+            self._load_more_btn = ctk.CTkButton(
+                self._scroll_area,
+                text=f"Load More ({remaining} remaining)",
+                command=self._show_more,
+                height=36,
+                corner_radius=10,
+                fg_color=PALETTE["bg_card"],
+                hover_color=PALETTE["nav_hover"],
+                text_color=PALETTE["accent_text"],
+                border_width=1,
+                border_color=PALETTE["border"],
+                font=get_font(12, "bold"),
+            )
+            self._load_more_btn.grid(row=next_row, column=0, columnspan=effective_cols, pady=(4, 14))
 
         refresh_scroll_region(self._scroll_area)

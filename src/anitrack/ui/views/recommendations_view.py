@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -13,7 +12,7 @@ from anitrack.models import AnimeStatus, MediaType
 from anitrack.service import AnimeService
 from anitrack.ui.components.dialogs import CatalogDetailDialog
 from anitrack.ui.components.empty_state import EmptyState
-from anitrack.ui.theme import PALETTE, SmoothScrollableFrame, refresh_scroll_region
+from anitrack.ui.theme import COVER_DOWNLOAD_POOL, PALETTE, SmoothScrollableFrame, refresh_scroll_region
 from anitrack.ui.views.discover_view import CatalogCard
 
 
@@ -172,7 +171,7 @@ class RecommendationsView(ctk.CTkFrame):
             except Exception as exc:  # pragma: no cover - defensive guard
                 self.after(0, lambda: self._on_fetch_error(seq, f"Unexpected error: {exc}"))
 
-        threading.Thread(target=worker, daemon=True).start()
+        COVER_DOWNLOAD_POOL.submit(worker)
 
     def _on_fetch_success(
         self,
@@ -280,11 +279,7 @@ class RecommendationsView(ctk.CTkFrame):
             )
             if created.id is not None and item.cover_url:
                 created_id = created.id
-                threading.Thread(
-                    target=self._download_and_attach_cover,
-                    args=(created_id, item),
-                    daemon=True,
-                ).start()
+                COVER_DOWNLOAD_POOL.submit(self._download_and_attach_cover, created_id, item)
 
         self._on_library_changed()
         self._refresh_card_statuses()

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 from typing import Any
 
 import customtkinter as ctk
 
 from anitrack import __app_name__, __version__
-from anitrack.models import Anime, AnimeStatus
+from anitrack.mal_io import export_to_json, export_to_mal_xml, import_from_file
+from anitrack.models import Anime, AnimeStatus, ValidationError
 from anitrack.service import AnimeService
 from anitrack.ui.components.dialogs import AnimeFormDialog, ConfirmDeleteDialog, LibraryDetailDialog
 from anitrack.ui.theme import PALETTE
@@ -186,6 +187,8 @@ class AniTrackApp(ctk.CTk):
             on_increment_episode=self._handle_increment_episode,
             on_toggle_favorite=self._handle_toggle_favorite,
             on_open_discover=lambda: self._switch_view("discover"),
+            on_import_library=self._handle_import_library,
+            on_export_library=self._handle_export_library,
         )
         self._discover_view = DiscoverView(
             self._content_frame,
@@ -298,9 +301,77 @@ class AniTrackApp(ctk.CTk):
             anime=anime,
             on_increment=self._handle_increment_episode,
             on_toggle_favorite=self._handle_toggle_favorite,
+            on_rewatch=self._handle_increment_rewatch,
             on_edit=self._open_edit_dialog,
             on_delete=self._open_delete_dialog,
         )
+
+    def _handle_increment_rewatch(self, anime_id: int, delta: int) -> Anime | None:
+        try:
+            updated = self._service.increment_rewatch(anime_id, delta)
+            self._refresh_all_views()
+            return updated
+        except Exception as exc:  # pragma: no cover - defensive UI guard
+            messagebox.showerror("Update Error", f"Could not update rewatch count: {exc}", parent=self)
+            return None
+
+    def _handle_import_library(self) -> None:
+        selected = filedialog.askopenfilename(
+            parent=self,
+            title="Import MyAnimeList XML or JSON Backup",
+            filetypes=[
+                ("Supported backups", "*.xml *.json"),
+                ("MyAnimeList XML", "*.xml"),
+                ("JSON Backup", "*.json"),
+            ],
+        )
+        if not selected:
+            return
+        try:
+            parsed = import_from_file(Path(selected))
+            imported, skipped = self._service.import_entries(parsed)
+            self._refresh_all_views()
+            messagebox.showinfo(
+                "Import Complete",
+                f"Imported {imported} new entries ({skipped} skipped as duplicates or invalid).",
+                parent=self,
+            )
+        except ValidationError as exc:
+            messagebox.showerror("Import Error", str(exc), parent=self)
+        except Exception as exc:  # pragma: no cover - defensive UI guard
+            messagebox.showerror("Import Error", f"Failed to import file: {exc}", parent=self)
+
+    def _handle_export_library(self) -> None:
+        selected = filedialog.asksaveasfilename(
+            parent=self,
+            title="Export Library (MAL XML or JSON)",
+            defaultextension=".xml",
+            initialfile="anitrack_mal_export.xml",
+            filetypes=[
+                ("MyAnimeList XML", "*.xml"),
+                ("JSON Backup", "*.json"),
+            ],
+        )
+        if not selected:
+            return
+        try:
+            entries = self._service.list_anime()
+            target = Path(selected)
+            if target.suffix.lower() == ".json":
+                count = export_to_json(entries, target)
+            else:
+                count = export_to_mal_xml(entries, target)
+            messagebox.showinfo("Export Complete", f"Exported {count} entries to {target.name}.", parent=self)
+        except Exception as exc:  # pragma: no cover - defensive UI guard
+            messagebox.showerror("Export Error", f"Failed to export file: {exc}", parent=self)
+
+    def destroy(self) -> None:
+        """Close pooled database connections before tearing down the window."""
+        try:
+            self._service.db.close()
+        except Exception:
+            pass
+        super().destroy()
 
     def _handle_increment_episode(self, anime_id: int, delta: int) -> Anime | None:
         try:
