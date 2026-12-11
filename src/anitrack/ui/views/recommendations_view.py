@@ -106,17 +106,36 @@ class RecommendationsView(ctk.CTkFrame):
         )
         self._source_label.grid(row=0, column=1, sticky="ew", padx=6, pady=12)
 
+        btn_group = ctk.CTkFrame(toolbar, fg_color="transparent")
+        btn_group.grid(row=0, column=2, padx=(6, 12), pady=12)
+
+        self._reset_hidden_btn = ctk.CTkButton(
+            btn_group,
+            text="Reset Hidden (0)",
+            command=self._handle_reset_dismissed,
+            fg_color=PALETTE["bg_card_alt"],
+            hover_color=PALETTE["nav_hover"],
+            text_color=PALETTE["text_secondary"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            height=34,
+            width=0,
+            corner_radius=10,
+            font=ctk.CTkFont(size=12),
+        )
+
         ctk.CTkButton(
-            toolbar,
+            btn_group,
             text="↻ Refresh Picks",
             command=self.load_recommendations,
             fg_color=PALETTE["accent"],
             hover_color=PALETTE["accent_hover"],
             height=34,
-            width=130,
+            width=126,
             corner_radius=10,
             font=ctk.CTkFont(size=12, weight="bold"),
-        ).grid(row=0, column=2, padx=(6, 12), pady=12)
+        ).pack(side="right")
+        self._sync_reset_hidden_button()
 
         # Scrollable recommendations grid
         self._scroll_area = SmoothScrollableFrame(self, fg_color="transparent", corner_radius=0)
@@ -308,6 +327,31 @@ class RecommendationsView(ctk.CTkFrame):
                 existing = self._find_in_library(status_index, item)
                 card.update_existing_status(existing[1] if existing is not None else None)
 
+    def _sync_reset_hidden_button(self) -> None:
+        hidden_count = self._service.count_dismissed_recommendations()
+        if hidden_count > 0:
+            self._reset_hidden_btn.configure(text=f"Reset Hidden ({hidden_count})")
+            self._reset_hidden_btn.pack(side="left", padx=(0, 8))
+        else:
+            self._reset_hidden_btn.pack_forget()
+
+    def _handle_dismiss(self, item: CatalogItem) -> None:
+        """Persist dismissal ('Not Interested') and remove the card cleanly."""
+        self._service.dismiss_recommendation(item.media_type, item.title)
+        key = item.unique_key
+        self._items = [entry for entry in self._items if entry.unique_key != key]
+        self._sync_reset_hidden_button()
+        src_text = f"Sources: {', '.join(self._active_sources)}" if self._active_sources else ""
+        self._source_label.configure(
+            text=f"{len(self._items)} recommendations  •  {src_text}".strip(" •")
+        )
+        self._render_content(reset_scroll=False)
+
+    def _handle_reset_dismissed(self) -> None:
+        self._service.clear_dismissed_recommendations()
+        self._sync_reset_hidden_button()
+        self.load_recommendations()
+
     def _open_details(self, item: CatalogItem, cover: Optional[ctk.CTkImage]) -> None:
         existing = self._find_in_library(self._library_status_index(), item)
         CatalogDetailDialog(
@@ -316,6 +360,7 @@ class RecommendationsView(ctk.CTkFrame):
             existing_status=existing[1] if existing is not None else None,
             cover_image=cover,
             on_quick_add=self._handle_quick_add,
+            on_dismiss=self._handle_dismiss,
         )
 
     def _render_content(self, *, reset_scroll: bool = False) -> None:
@@ -385,6 +430,7 @@ class RecommendationsView(ctk.CTkFrame):
                 catalog_client=self._client,
                 on_quick_add=self._handle_quick_add,
                 on_show_details=self._open_details,
+                on_dismiss=self._handle_dismiss,
             )
             card.grid(row=row, column=col, sticky="nsew", padx=6, pady=(0, 12))
             self._catalog_cards[item.unique_key] = card

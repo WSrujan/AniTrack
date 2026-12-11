@@ -1402,10 +1402,20 @@ class AnimeCatalogClient:
 
         deduped = deduplicate_catalog_items(collected)
         deduped = self._enrich_missing_metadata(deduped)
+
+        def _is_excluded(item: CatalogItem) -> bool:
+            if item.unique_key in exclude_keys:
+                return True
+            for alias in (item.title, *item.aliases):
+                norm = normalize_title_key(alias)
+                if norm and (item.media_type, norm) in exclude_keys:
+                    return True
+            return False
+
         filtered = [
             item
             for item in deduped
-            if item.unique_key not in exclude_keys and item.media_type in target_types
+            if not _is_excluded(item) and item.media_type in target_types
         ]
         # Rank personalized 'Because you liked...' picks first, then by community score.
         filtered.sort(

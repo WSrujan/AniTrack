@@ -276,6 +276,19 @@ class TestAnimeService(unittest.TestCase):
                 finish_date="2026-05-01",
             )
 
+    def test_dismiss_and_reset_recommendations(self) -> None:
+        self.service.dismiss_recommendation(MediaType.ANIME, "Glasslip")
+        self.service.dismiss_recommendation(MediaType.MANGA, "Rent-A-Girlfriend")
+        self.assertEqual(self.service.count_dismissed_recommendations(), 2)
+
+        _seeds, _genres, exclude_keys = self.service.get_recommendation_profile()
+        self.assertIn((MediaType.ANIME, "glasslip"), exclude_keys)
+        self.assertIn((MediaType.MANGA, "rent a girlfriend"), exclude_keys)
+
+        cleared = self.service.clear_dismissed_recommendations()
+        self.assertEqual(cleared, 2)
+        self.assertEqual(self.service.count_dismissed_recommendations(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

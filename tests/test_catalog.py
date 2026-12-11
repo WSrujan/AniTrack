@@ -379,7 +379,22 @@ class TestCatalogClient(unittest.TestCase):
             cover_url="",
             synopsis="Already watched.",
             media_type=MediaType.ANIME,
+            mal_id=52991,
+            aliases=("Frieren", "Sousou no Frieren"),
             recommendation_reason="Top pick",
+        )
+        dismissed_item = CatalogItem(
+            external_id=99999,
+            title="Dismissed Show",
+            genres=["Action"],
+            release_year=2024,
+            total_episodes=12,
+            release_status="Released",
+            community_score=7.0,
+            cover_url="",
+            synopsis="Not interested.",
+            media_type=MediaType.ANIME,
+            mal_id=99999,
         )
         manga_rec = CatalogItem(
             external_id=30002,
@@ -397,14 +412,14 @@ class TestCatalogClient(unittest.TestCase):
 
         with (
             patch.object(client, "_fetch_anilist_recommendations_for_seed", return_value=[seed_rec]),
-            patch.object(client, "_fetch_anilist_by_genres", return_value=[already_in_lib]),
+            patch.object(client, "_fetch_anilist_by_genres", return_value=[already_in_lib, dismissed_item]),
             patch.object(client, "_fetch_kitsu", return_value=([manga_rec], False)),
             patch.object(client, "_fetch_shikimori", return_value=([], False)),
         ):
             recs, sources = client.fetch_recommendations(
                 seed_entries=[(MediaType.ANIME, "Frieren")],
                 top_genres=["Fantasy"],
-                exclude_keys={(MediaType.ANIME, "frieren")},
+                exclude_keys={(MediaType.ANIME, "frieren"), (MediaType.ANIME, "dismissed show")},
                 target_media_type=None,
             )
 
@@ -412,6 +427,7 @@ class TestCatalogClient(unittest.TestCase):
         self.assertIn("Violet Evergarden", titles)
         self.assertIn("Vagabond", titles)
         self.assertNotIn("Frieren", titles)
+        self.assertNotIn("Dismissed Show", titles)
         self.assertEqual(recs[0].title, "Violet Evergarden")
         self.assertIn("AniList", sources)
 

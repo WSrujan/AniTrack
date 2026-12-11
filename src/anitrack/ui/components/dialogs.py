@@ -889,10 +889,12 @@ class CatalogDetailDialog(ctk.CTkToplevel):
         existing_status: Optional[AnimeStatus],
         cover_image: Optional[ctk.CTkImage],
         on_quick_add: Callable[[CatalogItem, AnimeStatus], None],
+        on_dismiss: Optional[Callable[[CatalogItem], None]] = None,
     ) -> None:
         super().__init__(master, fg_color=PALETTE["bg_window"])
         self._item = item
         self._on_quick_add = on_quick_add
+        self._on_dismiss = on_dismiss
 
         self.title(item.title)
         self.minsize(580, 540)
@@ -1027,28 +1029,50 @@ class CatalogDetailDialog(ctk.CTkToplevel):
         footer = ctk.CTkFrame(self, fg_color="transparent")
         footer.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 16))
 
+        planned_label = (
+            ("Want to Read" if is_manga else "Want to Watch")
+            if self._on_dismiss is not None
+            else ("Next to Read" if is_manga else "Next to Watch")
+        )
         options = (
-            [("Reading", AnimeStatus.WATCHING), ("Read", AnimeStatus.COMPLETED), ("Next to Read", AnimeStatus.PLANNED)]
+            [(planned_label, AnimeStatus.PLANNED), ("Reading", AnimeStatus.WATCHING), ("Read", AnimeStatus.COMPLETED)]
             if is_manga
-            else [("Watching", AnimeStatus.WATCHING), ("Watched", AnimeStatus.COMPLETED), ("Next to Watch", AnimeStatus.PLANNED)]
+            else [(planned_label, AnimeStatus.PLANNED), ("Watching", AnimeStatus.WATCHING), ("Watched", AnimeStatus.COMPLETED)]
         )
         for label, status in options:
             is_sel = existing_status == status
             ctk.CTkButton(
                 footer,
                 text=f"{'✓ ' if is_sel else '+ '}{label}",
+                width=0,
                 height=36,
                 corner_radius=10,
                 fg_color=STATUS_COLORS[status] if is_sel else PALETTE["accent"],
                 hover_color=PALETTE["accent_hover"],
                 font=ctk.CTkFont(size=12, weight="bold"),
                 command=lambda s=status: self._add_and_close(s),
-            ).pack(side="left", padx=(0, 8))
+            ).pack(side="left", padx=(0, 6))
+
+        if self._on_dismiss is not None:
+            ctk.CTkButton(
+                footer,
+                text="✕ Not Interested",
+                width=0,
+                height=36,
+                corner_radius=10,
+                fg_color="transparent",
+                hover_color=PALETTE["danger_soft"],
+                text_color=PALETTE["danger"],
+                border_width=1,
+                border_color=PALETTE["danger"],
+                font=ctk.CTkFont(size=12, weight="bold"),
+                command=self._dismiss_and_close,
+            ).pack(side="left", padx=(4, 0))
 
         ctk.CTkButton(
             footer,
             text="Close",
-            width=92,
+            width=82,
             height=36,
             corner_radius=10,
             fg_color=PALETTE["bg_card"],
@@ -1064,4 +1088,9 @@ class CatalogDetailDialog(ctk.CTkToplevel):
 
     def _add_and_close(self, status: AnimeStatus) -> None:
         self._on_quick_add(self._item, status)
+        self.destroy()
+
+    def _dismiss_and_close(self) -> None:
+        if self._on_dismiss is not None:
+            self._on_dismiss(self._item)
         self.destroy()

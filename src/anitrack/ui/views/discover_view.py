@@ -48,6 +48,7 @@ class CatalogCard(ctk.CTkFrame):
         catalog_client: AnimeCatalogClient,
         on_quick_add: Callable[[CatalogItem, AnimeStatus], None],
         on_show_details: Optional[Callable[[CatalogItem, Optional[ctk.CTkImage]], None]] = None,
+        on_dismiss: Optional[Callable[[CatalogItem], None]] = None,
     ) -> None:
         super().__init__(
             master,
@@ -59,6 +60,7 @@ class CatalogCard(ctk.CTkFrame):
         self._item = item
         self._client = catalog_client
         self._on_show_details = on_show_details
+        self._on_dismiss = on_dismiss
         self._cover_size = (92, 132)
         self._last_wrap_width = 0
         self._current_cover_image: Optional[ctk.CTkImage] = _REMOTE_THUMB_CACHE.get(item.cover_url)
@@ -73,7 +75,14 @@ class CatalogCard(ctk.CTkFrame):
             image=initial_cover,
             cursor="hand2" if on_show_details else "",
         )
-        self._cover_label.grid(row=0, column=0, rowspan=5, sticky="n", padx=(12, 10), pady=12)
+        self._cover_label.grid(
+            row=0,
+            column=0,
+            rowspan=6 if on_dismiss is not None else 5,
+            sticky="n",
+            padx=(12, 10),
+            pady=12,
+        )
         if on_show_details is not None:
             self._cover_label.bind("<Button-1>", lambda _e: self._open_details())
 
@@ -211,25 +220,36 @@ class CatalogCard(ctk.CTkFrame):
         )
         self._synopsis_label.grid(row=3, column=1, sticky="ew", padx=(0, 12), pady=(0, 8))
 
-        # Quick add buttons: Watching/Reading | Watched/Read | Next to Watch/Read
+        # Quick add buttons: Watching/Reading | Watched/Read | Want to Watch/Read (or Next to Watch)
         actions_row = ctk.CTkFrame(self, fg_color="transparent")
-        actions_row.grid(row=4, column=1, sticky="ew", padx=(0, 12), pady=(0, 12))
+        actions_row.grid(
+            row=4,
+            column=1,
+            sticky="ew",
+            padx=(0, 12),
+            pady=(0, 6 if self._on_dismiss is not None else 12),
+        )
 
         self._quick_buttons: dict[AnimeStatus, tuple[str, ctk.CTkButton]] = {}
+        planned_label = (
+            ("Want to Read" if is_manga else "Want to Watch")
+            if self._on_dismiss is not None
+            else ("Next to Read" if is_manga else "Next to Watch")
+        )
         if is_manga:
             quick_options: list[tuple[str, AnimeStatus]] = [
+                (planned_label, AnimeStatus.PLANNED),
                 ("Reading", AnimeStatus.WATCHING),
                 ("Read", AnimeStatus.COMPLETED),
-                ("Next to Read", AnimeStatus.PLANNED),
             ]
         else:
             quick_options = [
+                (planned_label, AnimeStatus.PLANNED),
                 ("Watching", AnimeStatus.WATCHING),
                 ("Watched", AnimeStatus.COMPLETED),
-                ("Next to Watch", AnimeStatus.PLANNED),
             ]
 
-        for idx, (label, target_status) in enumerate(quick_options):
+        for label, target_status in quick_options:
             btn = ctk.CTkButton(
                 actions_row,
                 text=f"+ {label}",
@@ -242,7 +262,40 @@ class CatalogCard(ctk.CTkFrame):
             btn.pack(side="left", padx=(0, 4))
             self._quick_buttons[target_status] = (label, btn)
 
-        if self._on_show_details is not None:
+        if self._on_dismiss is not None:
+            decision_row = ctk.CTkFrame(self, fg_color="transparent")
+            decision_row.grid(row=5, column=1, sticky="ew", padx=(0, 12), pady=(0, 12))
+
+            self._dismiss_btn = ctk.CTkButton(
+                decision_row,
+                text="✕ Not Interested",
+                width=0,
+                height=28,
+                corner_radius=8,
+                fg_color="transparent",
+                hover_color=PALETTE["danger_soft"],
+                text_color=PALETTE["danger"],
+                border_width=1,
+                border_color=PALETTE["danger"],
+                font=get_font(11, "bold"),
+                command=lambda: self._on_dismiss(item),
+            )
+            self._dismiss_btn.pack(side="left")
+
+            if self._on_show_details is not None:
+                ctk.CTkButton(
+                    decision_row,
+                    text="Details",
+                    width=0,
+                    height=28,
+                    corner_radius=8,
+                    fg_color=PALETTE["accent_soft"],
+                    hover_color=PALETTE["nav_hover"],
+                    text_color=PALETTE["accent_text"],
+                    font=get_font(11, "bold"),
+                    command=self._open_details,
+                ).pack(side="right")
+        elif self._on_show_details is not None:
             ctk.CTkButton(
                 actions_row,
                 text="Details",

@@ -349,6 +349,7 @@ class AnimeService:
             for entry in entries
             if normalize_title_key(entry.title)
         }
+        exclude_keys.update(self.db.list_dismissed_recommendation_keys())
 
         scored_seeds: list[tuple[float, MediaType, str]] = []
         genre_weights: Counter[str] = Counter()
@@ -380,3 +381,22 @@ class AnimeService:
             for key, _score in sorted(genre_weights.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
         ]
         return seed_entries, top_genres, exclude_keys
+
+    def dismiss_recommendation(self, media_type: MediaType, title: str) -> None:
+        """Mark a recommendation as not interested so it stays hidden."""
+        key = normalize_title_key(title)
+        if not key:
+            return
+        self.db.add_dismissed_recommendation(
+            media_type=media_type,
+            title_key=key,
+            title=title.strip(),
+        )
+
+    def count_dismissed_recommendations(self) -> int:
+        """Return total number of dismissed recommendations."""
+        return self.db.count_dismissed_recommendations()
+
+    def clear_dismissed_recommendations(self) -> int:
+        """Clear all dismissed recommendations so they can appear again."""
+        return self.db.clear_dismissed_recommendations()

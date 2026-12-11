@@ -147,6 +147,17 @@ class AnimeDatabase:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_anime_updated_at ON anime(updated_at DESC);"
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS dismissed_recommendations (
+                    media_type TEXT NOT NULL CHECK (media_type IN ('Anime', 'Manga')),
+                    title_key TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    dismissed_at TEXT NOT NULL,
+                    PRIMARY KEY (media_type, title_key)
+                );
+                """
+            )
 
     @staticmethod
     def _row_to_anime(row: sqlite3.Row) -> Anime:
@@ -400,3 +411,47 @@ class AnimeDatabase:
         """Remove all anime entries from the database."""
         with self._connect() as conn:
             conn.execute("DELETE FROM anime;")
+
+    def add_dismissed_recommendation(
+        self,
+        *,
+        media_type: MediaType,
+        title_key: str,
+        title: str,
+    ) -> None:
+        """Persist a dismissed recommendation so it stays hidden across sessions."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO dismissed_recommendations (
+                    media_type, title_key, title, dismissed_at
+                )
+                VALUES (?, ?, ?, ?);
+                """,
+                (media_type.value, title_key, title, utc_now_iso()),
+            )
+
+    def list_dismissed_recommendation_keys(self) -> set[tuple[MediaType, str]]:
+        """Return all `(media_type, title_key)` pairs dismissed by the user."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT media_type, title_key FROM dismissed_recommendations;"
+            ).fetchall()
+        return {
+            (MediaType(row["media_type"]), str(row["title_key"]))
+            for row in rows
+        }
+
+    def count_dismissed_recommendations(self) -> int:
+        """Return number of dismissed recommendation entries."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS total FROM dismissed_recommendations;"
+            ).fetchone()
+        return int(row["total"]) if row is not None else 0
+
+    def clear_dismissed_recommendations(self) -> int:
+        """Restore all dismissed recommendations and return the number cleared."""
+        with self._connect() as conn:
+            cursor = conn.execute("DELETE FROM dismissed_recommendations;")
+            return cursor.rowcount
